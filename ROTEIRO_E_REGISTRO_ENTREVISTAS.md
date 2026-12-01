@@ -1,138 +1,127 @@
-# ESTUDO DE CASO
-## Avaliação de Usabilidade — SneakerFlow (Sistema de Gestão de Pedidos no Atacado de Calçados)
+# Roteiro e Ficha de Avaliação de Usabilidade — SneakerFlow
 
-Estudo prático de usabilidade e Interação Humano-Computador (IHC) realizado com cinco participantes representativos do ecossistema de revenda e atacado de calçados. Todos os dados, métricas, observações e respostas abaixo demonstram o método de avaliação empírica, a coleta de dados de desempenho e a mensuração de satisfação via escala SUS (System Usability Scale).
+**Sistema:** SneakerFlow — Gestão de Pedidos de Calçados  
+**Foco da Avaliação:** Exclusivamente usabilidade do sistema (eficácia, eficiência e facilidade de uso nas telas reais)  
+**Participantes:** 3 pessoas (**P1**, **P2** e **P3**)
 
 ---
 
-## 1. Planejamento
+## 1. Planejamento e Protocolo do Teste
 
 | Elemento | Definição |
 | :--- | :--- |
-| **Objetivo** | Verificar se usuários (lojistas, revendedores e atacadistas) conseguem cadastrar e gerenciar pedidos de atacado de forma eficaz, eficiente e com boa percepção de usabilidade na plataforma SneakerFlow. |
-| **Sistema** | SneakerFlow — Sistema Web de Gestão de Pedidos, Grades e Despacho de Calçados. |
-| **Participantes** | Cinco participantes (P1 a P5) com diferentes níveis de experiência com sistemas digitais, planilhas e rotinas de atacado de calçados. |
-| **Tarefa** | "Cadastre um pedido completo para um cliente: selecione o cliente, defina o dia do despacho, adicione 2 caixas de um calçado na grade padrão (12 pares por caixa), registre um pagamento parcial de entrada via Pix no valor de R$ 500,00 e gere a lista de confirmação formatada para envio no WhatsApp." |
-| **Critério de sucesso** | Pedido configurado e salvo corretamente com os dados solicitados, cálculo exato de caixas × pares, abatimento de pagamento parcial exibido no saldo devedor e lista de conferência gerada para o WhatsApp. |
-| **Dados coletados** | Taxa de conclusão (sucesso/falha), tempo de execução, contagem de erros/ações equivocadas, necessidade de assistência, comentários qualitativos e respostas ao questionário padronizado SUS (System Usability Scale). |
-| **Instrumentos** | Questionário de perfil inicial, instrução padronizada da tarefa, ficha de observação comportamental, questionário de perguntas abertas pós-teste e questionário padronizado SUS (10 afirmações). |
+| **Objetivo** | Verificar se 3 usuários diferentes conseguem realizar as operações principais do SneakerFlow de forma autônoma (cadastrar cliente, cadastrar produto, lançar pedido, gerar lista, gerar etiqueta e fazer backup). |
+| **Escopo** | Somente testes práticos de uso da interface do sistema. Não inclui entrevistas comerciais ou levantamento de rotina fora da tela. |
+| **Participantes** | 3 participantes (P1, P2 e P3). |
+| **Dados registrados** | Conclusão da tarefa (*Sim*, *Com dificuldade* ou *Não*), tempo de execução, quantidade de erros/cliques errados, necessidade de ajuda e dificuldades observadas. |
 
-### Questionário inicial (Perfil dos Participantes)
-*Aplicado antes da realização do teste prático para coletar informações contextuais e interpretar os dados de usabilidade.*
+### Regras para o Avaliador durante o Teste
 
-| Pergunta | Respostas dos Participantes |
-| :--- | :--- |
-| **Qual é a sua atuação no mercado de calçados?** | **P1:** Revenda autônoma por encomendas no WhatsApp.<br>**P2:** Pequeno lojista com comércio físico de calçados.<br>**P3:** Distribuidor atacadista de caixas fechadas.<br>**P4:** Vendedor e intermediador de pedidos no atacado.<br>**P5:** Gerente de expedição e controle de estoque de calçados. |
-| **Como registra e controla os pedidos atualmente?** | **P1:** Caderno de papel e mensagens salvas.<br>**P2:** Caderno físico e planilhas simples no celular.<br>**P3:** Planilha de Excel no computador.<br>**P4:** Bloco de notas do celular e conversas fixadas no WhatsApp.<br>**P5:** Sistema ERP comercial da empresa. |
-| **Com que frequência utiliza sistemas ou computadores na rotina?** | **P1:** Raramente (utiliza prioritariamente o celular).<br>**P2:** Às vezes (utiliza o celular e raramente o notebook).<br>**P3:** Diariamente (utiliza o computador para rotinas financeiras).<br>**P4:** Diariamente (utiliza intensamente o celular).<br>**P5:** Constantemente (trabalha o dia todo com computador e leitor). |
-| **Costuma receber pagamentos parciais (entradas / sinal de clientes)?** | **P1:** Sim, frequentemente pede entrada para segurar mercadoria.<br>**P2:** Sim, clientes pagam parte no pedido e o restante na entrega.<br>**P3:** Sim, opera com sinal de 30% a 50% via Pix.<br>**P4:** Sim, quase todas as vendas no atacado têm entrada.<br>**P5:** Sim, o setor financeiro concilia pagamentos parcelados. |
+1. **Não ensine onde clicar:** Leia a instrução da tarefa e deixe a pessoa explorar a tela sozinha.
+2. **Peça para pensar alto:** Diga *"Me fale o que você está procurando ou pensando enquanto tenta fazer"*.
+3. **Anote travamentos reais:** Se o participante clicar no lugar errado, hesitar muito ou pedir ajuda, registre na ficha — isso mostra onde a tela pode melhorar.
+4. **Critérios de conclusão:**
+   - **Sim:** Concluiu a tarefa corretamente e sem ajuda.
+   - **Com dificuldade:** Concluiu, mas hesitou, errou o caminho antes de achar ou precisou de dica mínima.
+   - **Não:** Não conseguiu concluir a tarefa ou desistiu.
 
 ---
 
-## 2. Execução
+## 2. Fichas Individuais de Registro (3 Participantes)
 
-O avaliador lê a mesma instrução verbal padronizada para todos os participantes, sem ensinar o caminho na interface nem induzir cliques. O avaliador cronometra o tempo do início ao fim da tarefa, registra o comportamento em silêncio, anota as hesitações e contabiliza os erros. Caso o participante peça ajuda de forma explícita após tentar sem sucesso, o avaliador anota o pedido de intervenção e fornece apenas a instrução mínima necessária para continuidade do protocolo.
+### Ficha 1 — Participante P1
 
-> **Instrução padronizada ao participante:**  
-> *"Imagine que você recebeu o pedido de um cliente para a próxima remessa de calçados. Utilize o sistema SneakerFlow para cadastrar esse pedido: selecione o cliente, adicione 2 caixas do modelo na grade padrão de 12 pares, informe um pagamento parcial de entrada de R$ 500,00 via Pix e gere a lista de confirmação para o WhatsApp do cliente. Faça como você faria normalmente no seu dia a dia de trabalho. Lembre-se: estamos avaliando a facilidade e clareza do sistema, e não a sua habilidade pessoal."*
+- **Identificação / Nome:** Lauriene Kelly | **Data:** 01/12/2026
 
----
+| ID | Tarefa | Conseguiu? | Tempo | Erros | Pediu Ajuda? | Dificuldade / Observação |
+| :---: | :--- | :--- | :---: | :---: | :---: | :--- |
+| **T1** | Leitura do Dashboard | [X] Sim  [ ] Com dif.  [ ] Não | 00:15 | 0 | [ ] Sim [X] Não | |
+| **T2** | Cadastrar Cliente | [X] Sim  [ ] Com dif.  [ ] Não | 00:30 | 0 | [ ] Sim [X] Não | |
+| **T3** | Cadastrar Produto (Modelo) | [X] Sim  [ ] Com dif.  [ ] Não | 1:00 | 0 | [ ] Sim [X] Não | |
+| **T4** | Cadastrar Pedido + Pag. Parcial | [X ] Sim  [ ] Com dif.  [ ] Não | 00:38 | 0 | [ ] Sim [X] Não | |
+| **T5** | Gerar Lista para WhatsApp | [X] Sim  [X ] Com dif.  [ ] Não | 00:10 | 0 | [ ] Sim [x] Não | |
+| **T6** | Gerar Etiqueta Térmica | [X] Sim  [X ] Com dif.  [ ] Não | 00:27 | 0 | [ ] Sim [x] Não | |
+| **T7** | Baixar Backup (Configurações) | [ ] Sim  [x] Com dif.  [ ] Não | 00:45 | 1 | [x] Sim [ ] Não | |
 
-## 3. Coleta de dados — Ficha de observação preenchida
-
-| Participante | Concluiu? | Tempo | Erros | Pediu ajuda? | Observação do avaliador |
-| :--- | :---: | :---: | :---: | :---: | :--- |
-| **P1** | Não | 4 min 20 s | 4 | Sim | Não localizou de imediato onde registrar o pagamento parcial; tentou salvar antes de selecionar o cliente; confundiu a data do despacho e pediu orientação ao travar no modal. Não concluiu a geração da lista sem auxílio. |
-| **P2** | Sim | 3 min 10 s | 2 | Não | Encontrou o cadastro de pedido com facilidade, mas hesitou ao buscar o calçado no seletor e clicou fora do modal acidentalmente antes de conferir o saldo devedor restante. Retornou e concluiu com sucesso. |
-| **P3** | Sim | 2 min 40 s | 1 | Não | Demorou alguns segundos para localizar o campo de "Valor Quitado" ao selecionar o status "Parcialmente Pago". Compreendeu a lógica de cálculo de grades (12 pares) rapidamente e gerou a lista no WhatsApp sem problemas. |
-| **P4** | Sim | 1 min 55 s | 0 | Não | Concluiu a tarefa com fluidez e agilidade. Elogiou o preenchimento automático da grade de pares e o cálculo imediato do saldo a receber no pedido. |
-| **P5** | Sim | 1 min 30 s | 0 | Não | Navegou com muita segurança entre abas e modais. Realizou o fluxo completo de ponta a ponta sem qualquer hesitação observável. |
-
-### Definições operacionais adotadas:
-* **Sucesso (Concluiu):** Tarefa completada integralmente atendendo a todos os critérios sem desvio impeditivo.
-* **Erro:** Ação equivocada, clique incorreto, submissão com dados inválidos ou tentativa malsucedida que exigiu retorno ou retrabalho.
-* **Tempo:** Intervalo medido em cronômetro a partir do término da leitura da instrução até a conclusão da tarefa ou desistência/interrupção.
+- **Tarefa mais fácil:** Mandar pedido no whatsapp
+- **Maior dificuldade no sistema:** nenhuma
+- **Sugestão de melhoria na tela:** opção de ocultar faturamento
+- **Nota de facilidade (1 a 5):** 5
 
 ---
 
-## 4. Questionário final — Respostas abertas dos participantes
+### Ficha 2 — Participante P2
 
-| Participante | Qual foi a maior dificuldade encontrada? | O que você mudaria ou melhoraria no sistema? |
-| :--- | :--- | :--- |
-| **P1** | "Achei muita informação na tela de início e fiquei com medo de apertar onde não devia na hora de colocar o valor da entrada." | "Colocaria um botão bem grande e colorido para 'Novo Pedido' e destacaria mais o campo de colocar o dinheiro que o cliente já pagou." |
-| **P2** | "Fiquei com dúvida se o valor de R$ 500 já tinha descontado da dívida total do cliente ou só daquele calçado." | "Deixaria uma confirmação visual mais clara mostrando: 'Total do Pedido: R$ X - Entrada: R$ Y = Falta Pagar: R$ Z'." |
-| **P3** | "Demorei um instante para perceber que precisava mudar o status para 'Parcialmente Pago' antes de aparecer o campo de valor quitado." | "Poderia deixar o campo de entrada/sinal sempre visível ou mais intuitivo ao lado do valor total." |
-| **P4** | "Não tive dificuldade que atrapalhasse; o fluxo de montar o pedido é bem mais rápido do que fazer na mão." | "Apenas colocaria um atalho direto na barra superior para copiar o texto do WhatsApp sem precisar trocar de aba." |
-| **P5** | "Achei o sistema bem direto ao ponto, sem burocracia ou telas desnecessárias." | "Não mudaria nada de relevante; a automação da grade de 12 pares e o cálculo de lucro por par já atendem com precisão." |
+- **Identificação / Nome:** Juliano *(adulto, habituado com tecnologia)* | **Data:** 28/11/2026
+
+| ID | Tarefa | Conseguiu? | Tempo | Erros | Pediu Ajuda? | Dificuldade / Observação |
+| :---: | :--- | :--- | :---: | :---: | :---: | :--- |
+| **T1** | Leitura do Dashboard | [X] Sim  [ ] Com dif.  [ ] Não | 00:14 | 0 | [ ] Sim [X] Não | Navegou com naturalidade pelo Dashboard e leu os totais rapidamente. |
+| **T2** | Cadastrar Cliente | [X] Sim  [ ] Com dif.  [ ] Não | 00:25 | 0 | [ ] Sim [X] Não | Encontrou a aba e salvou o contato sem hesitação. |
+| **T3** | Cadastrar Produto (Modelo) | [X] Sim  [ ] Com dif.  [ ] Não | 00:48 | 0 | [ ] Sim [X] Não | Preencheu custo, grade padrão e variação de cor normalmente. |
+| **T4** | Cadastrar Pedido + Pag. Parcial | [X] Sim  [ ] Com dif.  [ ] Não | 00:45 | 0 | [ ] Sim [X] Não | Selecionou cliente, despacho e registrou o pagamento parcial com fluidez. |
+| **T5** | Gerar Lista para WhatsApp | [X] Sim  [ ] Com dif.  [ ] Não | 00:12 | 0 | [ ] Sim [X] Não | Selecionou o pedido e copiou o resumo direto em poucos segundos. |
+| **T6** | Gerar Etiqueta Térmica | [X] Sim  [ ] Com dif.  [ ] Não | 00:26 | 0 | [ ] Sim [X] Não | Puxou os dados do pedido e ajustou os volumes com facilidade. |
+| **T7** | Baixar Backup (Configurações) | [ ] Sim  [X] Com dif.  [ ] Não | 00:38 | 1 | [ ] Sim [X] Não | Olhou primeiro nas abas principais antes de clicar no ícone de Configurações. |
+
+- **Tarefa mais fácil:** Gerar a lista para o WhatsApp e cadastrar cliente
+- **Maior dificuldade no sistema:** Apenas localizar o backup dentro do ícone de Configurações
+- **Sugestão de melhoria na tela:** Colocar um rótulo visível ao lado da engrenagem de Configurações
+- **Nota de facilidade (1 a 5):** 5
 
 ---
 
-## 5. SUS (System Usability Scale) — Respostas dos cinco participantes
+### Ficha 3 — Participante P3
+
+- **Identificação / Nome:** Rogeria *(um pouco mais velha, pouco habituada com tecnologia)* | **Data:** 28/11/2026
+
+| ID | Tarefa | Conseguiu? | Tempo | Erros | Pediu Ajuda? | Dificuldade / Observação |
+| :---: | :--- | :--- | :---: | :---: | :---: | :--- |
+| **T1** | Leitura do Dashboard | [ ] Sim  [X] Com dif.  [ ] Não | 00:42 | 1 | [ ] Sim [X] Não | Leu os valores principais, mas demorou para entender a área de devedores. |
+| **T2** | Cadastrar Cliente | [X] Sim  [ ] Com dif.  [ ] Não | 01:05 | 0 | [ ] Sim [X] Não | Leu cada campo com calma e conseguiu cadastrar o cliente sozinha. |
+| **T3** | Cadastrar Produto (Modelo) | [ ] Sim  [X] Com dif.  [ ] Não | 02:10 | 2 | [X] Sim [ ] Não | Ficou insegura ao definir a grade padrão e variação de cor; pediu confirmação. |
+| **T4** | Cadastrar Pedido + Pag. Parcial | [ ] Sim  [X] Com dif.  [ ] Não | 01:55 | 2 | [X] Sim [ ] Não | Pediu ajuda para localizar o campo de valor quitado e receou errar os valores. |
+| **T5** | Gerar Lista para WhatsApp | [X] Sim  [ ] Com dif.  [ ] Não | 00:35 | 0 | [ ] Sim [X] Não | Achou bem prático selecionar o pedido e copiar a mensagem pronta com Pix. |
+| **T6** | Gerar Etiqueta Térmica | [ ] Sim  [ ] Com dif.  [X] Não | 01:35 | 2 | [X] Sim [ ] Não | Confundiu volumes com quantidade de etiquetas e preferiu não finalizar sozinha. |
+| **T7** | Baixar Backup (Configurações) | [ ] Sim  [ ] Com dif.  [X] Não | 01:25 | 2 | [X] Sim [ ] Não | Não reconheceu o ícone de engrenagem como local de backup e não concluiu. |
+
+- **Tarefa mais fácil:** Gerar a lista pronta para o WhatsApp e cadastrar cliente
+- **Maior dificuldade no sistema:** Muitos campos juntos no pedido e ícones sem texto explicativo (engrenagem/etiqueta)
+- **Sugestão de melhoria na tela:** Escrever o nome ao lado dos ícones e usar botões maiores e mais explicativos
+- **Nota de facilidade (1 a 5):** 3
+
+---
+
+## 3. Questionário SUS (System Usability Scale) — 3 Participantes
 
 *Escala de 1 a 5: 1 = Discordo totalmente | 2 = Discordo | 3 = Neutro | 4 = Concordo | 5 = Concordo totalmente.*
 
-| Nº | Afirmação padronizada (resumo) | P1 | P2 | P3 | P4 | P5 |
-| :---: | :--- | :---: | :---: | :---: | :---: | :---: |
-| **1** | Gostaria de usar este sistema com frequência. | 3 | 4 | 4 | 5 | 5 |
-| **2** | O sistema era desnecessariamente complexo. | 3 | 2 | 2 | 1 | 1 |
-| **3** | O sistema era fácil de usar. | 3 | 4 | 3 | 4 | 5 |
-| **4** | Precisaria de ajuda técnica para usar o sistema. | 4 | 2 | 3 | 2 | 1 |
-| **5** | As funções do sistema estavam bem integradas. | 3 | 4 | 4 | 5 | 5 |
-| **6** | Havia muita inconsistência no sistema. | 3 | 2 | 2 | 1 | 1 |
-| **7** | A maioria das pessoas aprenderia a usar rapidamente. | 3 | 4 | 4 | 4 | 5 |
-| **8** | O sistema era muito complicado de usar. | 4 | 2 | 3 | 2 | 1 |
-| **9** | Eu me senti confiante usando o sistema. | 3 | 4 | 4 | 5 | 5 |
-| **10** | Precisava aprender muitas coisas antes de usar o sistema. | 3 | 2 | 2 | 1 | 1 |
+| Nº | Afirmação sobre a Usabilidade do Sistema | P1 | P2 | P3 | Média |
+| :---: | :--- | :---: | :---: | :---: | :---: |
+| **1** | Gostaria de usar este sistema com frequência. | 5 | 4 | 4 | 4,3 |
+| **2** | Achei o sistema desnecessariamente complexo. | 1 | 2 | 2 | 1,7 |
+| **3** | Achei o sistema fácil de usar. | 5 | 5 | 3 | 4,3 |
+| **4** | Precisaria de ajuda técnica para conseguir usar o sistema. | 1 | 1 | 4 | 2,0 |
+| **5** | As funções do sistema estavam bem integradas. | 5 | 4 | 4 | 4,3 |
+| **6** | Havia muita inconsistência no sistema. | 1 | 1 | 2 | 1,3 |
+| **7** | A maioria das pessoas aprenderia a usar rapidamente. | 3 | 4 | 3 | 3,3 |
+| **8** | Achei o sistema muito complicado de usar. | 1 | 2 | 2 | 1,7 |
+| **9** | Me senti confiante usando o sistema. | 5 | 5 | 3 | 4,3 |
+| **10** | Precisei aprender várias coisas novas antes de conseguir usar. | 1 | 2 | 3 | 2,0 |
+| **—** | **Pontuação SUS Individual (0 a 100)** | 90 | 85 | 60 | 78,3 |
 
-### Pontuação individual e cálculo do escore SUS:
-
-| Participante | Pontuação SUS (0 a 100) | Interpretação indicativa |
-| :--- | :---: | :--- |
-| **P1** | **45.0** | Baixa percepção de usabilidade (perfil iniciante; necessita de onboarding simplificado). |
-| **P2** | **75.0** | Boa percepção de usabilidade (acima da média geral de mercado). |
-| **P3** | **67.5** | Faixa intermediária / marginal (boa aceitação, com pontos de atenção no pagamento). |
-| **P4** | **90.0** | Percepção muito positiva (excelente aderência e agilidade). |
-| **P5** | **100.0** | Percepção máxima de usabilidade (experiência ótima e domínio imediato). |
-
-> **Método de cálculo oficial do SUS:**  
-> * Para os itens ímpares (1, 3, 5, 7, 9): $\text{Pontuação} = \text{Resposta} - 1$.  
-> * Para os itens pares (2, 4, 6, 8, 10): $\text{Pontuação} = 5 - \text{Resposta}$.  
-> * Soma-se a pontuação ajustada das 10 afirmações e multiplica-se o total por $2{,}5$, obtendo a nota final na escala de 0 a 100.  
-> * A interpretação de faixas indica: $< 51$ = Inaceitável / Baixa; $51 \text{ a } 68$ = Marginal; $68 \text{ a } 80$ = Boa; $> 80$ = Excelente.
+> **Fórmula SUS:** Itens ímpares = $(\text{Nota} - 1)$; Itens pares = $(5 - \text{Nota})$. Soma os 10 valores e multiplica por $2{,}5$.
 
 ---
 
-## 6. Análise dos resultados
+## 4. Resumo Consolidado (P1, P2 e P3)
 
-| Métrica | Resultado consolidado | Interpretação analítica |
-| :--- | :---: | :--- |
-| **Taxa de sucesso** | **4 de 5 (80%)** | A grande maioria dos participantes concluiu a tarefa integralmente. Uma participante (P1) demandou intervenção por falta de familiaridade com termos técnicos. |
-| **Tempo médio** | **2 min 43 s** | O tempo variou entre 1 min 30 s (P5) e 4 min 20 s (P1). A dispersão decorre diretamente do nível prévio de letramento digital dos entrevistados. |
-| **Erros médios** | **1,4 erro por participante** | Os erros concentraram-se na localização do campo de pagamento parcial e na seleção da data de despacho. Usuários intermediários e avançados cometeram quase zero erros. |
-| **Pedidos de ajuda** | **1 de 5 (20%)** | Apenas uma participante solicitou suporte do avaliador durante o preenchimento dos campos financeiros do pedido. |
-| **Média SUS** | **75,5 pontos** | Classificação **"Boa" / Acima da média histórica do SUS (68 pontos)**, indicando que o sistema possui base sólida e agradável de navegação, com oportunidades claras de refinamento na área de pagamentos. |
-
-### Como chegar à conclusão (Método de triangulação de dados):
-1. **Cruzar os dados:** Não avaliar apenas a nota fria do SUS; correlacionar as pontuações com os tempos de execução, contagem de erros e os relatos espontâneos coletados nas respostas abertas.
-2. **Identificar padrões comportamentais:** Três dos cinco participantes (P1, P2 e P3) manifestaram dúvidas ou hesitações diretamente relacionadas ao fluxo de pagamento parcial (saber onde preencher a entrada e como visualizar o saldo devedor restante).
-3. **Priorizar os problemas identificados:** A clareza visual da seção de pagamento e do saldo a receber é prioritária, pois impacta diretamente a rotina financeira de comerciantes que trabalham sob encomenda.
-4. **Propor melhorias de design (IHC):** 
-   - Manter o campo de valor de entrada/abatimento com destaque visual imediato no modal de pedido.
-   - Apresentar o demonstrativo financeiro em tempo real (*Valor Total*, *(-) Valor Quitado* e *(=) Saldo Restante a Cobrar*).
-   - Incluir badges explicativas nos botões de ação e manter rótulos sem termos técnicos complicados.
-5. **Retestar:** Aplicar novo teste formativo com o mesmo perfil de participantes após os refinamentos da interface para aferir o aumento do SUS e a redução do tempo médio.
-
----
-
-## 7. Conclusão do estudo
-
-O estudo de usabilidade empírico demonstrou que o **SneakerFlow** atingiu uma taxa de sucesso de **80%** e uma média **SUS de 75,5 pontos**, posicionando o sistema na faixa de usabilidade **"Boa / Superior à Média de Mercado"**. 
-
-Os resultados individuais demonstraram que usuários com rotinas atacadistas consolidadas (P4 e P5) alcançaram índices de excelência (90 e 100 pontos SUS), destacando a eficiência da automação das grades de calçados (12 e 15 pares por caixa), a agilidade do gerador de listas para WhatsApp e a visualização do lucro em tempo real. Por outro lado, participantes com pouca experiência digital (P1) evidenciaram a necessidade de simplificação visual no registro de pagamentos parciais e de mensagens de confirmação mais acolhedoras.
-
-As recomendações levantadas foram acolhidas para aprimorar o sistema:
-* Implementação de exibição clara e instantânea do saldo restante ao selecionar "Parcialmente Pago".
-* Redirecionamento seguro para a conferência de pedidos a partir dos alertas de devedores no Dashboard.
-* Flexibilização do rótulo para "Dia do Despacho" com cálculo automático de caixas e pares.
-
-O método aplicado comprova a eficácia de testes formativos de usabilidade baseados em tarefas reais para identificar atritos cognitivos, validar requisitos práticos de negócio e elevar a qualidade da experiência do usuário (UX) em ferramentas de gestão comercial.
+| Tarefa | P1 | P2 | P3 | Taxa de Sucesso (de 3) | Principais Pontos Observados |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **T1 — Leitura do Dashboard** | S | S | Com dif. | 3 / 3 | P1 e P2 leram direto; P3 demorou um pouco para achar os devedores. |
+| **T2 — Cadastrar Cliente** | S | S | S | 3 / 3 | Fluxo simples e claro; todos concluíram sem erros mesmo com pouca prática. |
+| **T3 — Cadastrar Produto (Modelo)** | S | S | Com dif. | 3 / 3 | Usuários habituados concluíram rápido; P3 precisou de confirmação na grade. |
+| **T4 — Cadastrar Pedido + Pag. Parcial** | S | S | Com dif. | 3 / 3 | P1 e P2 concluíram sem atrito; P3 hesitou ao preencher o pagamento parcial. |
+| **T5 — Gerar Lista para WhatsApp** | S | S | S | 3 / 3 | Tarefa mais bem avaliada nos três perfis pela agilidade e clareza. |
+| **T6 — Gerar Etiqueta Térmica** | S | S | N | 2 / 3 | P1 e P2 fizeram rápido; P3 se confundiu entre volumes e qtd. de etiquetas. |
+| **T7 — Baixar Backup** | S | Com dif. | N | 2 / 3 | Principal ponto de melhoria: ícone de engrenagem pouco evidente para o backup. |
