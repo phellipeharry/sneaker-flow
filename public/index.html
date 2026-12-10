@@ -181,6 +181,17 @@
         </div>
 
         <div class="flex flex-wrap items-center gap-2.5">
+          <button type="button" id="btnDashboardPrivacy" onclick="toggleDashboardPrivacy()" aria-pressed="false"
+            title="Ocultar ou mostrar valores e métricas financeiras"
+            class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 transition shadow-xs">
+            <span id="dashboardPrivacyIcon">
+              <svg class="w-4 h-4 text-slate-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+              </svg>
+            </span>
+            <span id="dashboardPrivacyLabel">Ocultar Valores</span>
+          </button>
           <button onclick="openPastOrderModal()"
             class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 transition shadow-xs">
             <svg class="w-4 h-4 text-slate-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
@@ -2029,6 +2040,9 @@
       </div>
     </div>
   </div>
+
+  <!-- Floating Model Search Dropdown for Order Items -->
+  <div id="orderItemModelDropdownList" class="hidden fixed z-[250] max-h-64 overflow-y-auto bg-white rounded-lg border border-slate-200 shadow-xl divide-y divide-slate-100"></div>
 
   <!-- Toast Container -->
   <div class="toast-container" id="toastContainer"></div>

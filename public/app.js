@@ -16,7 +16,9 @@ const ICONS = {
   x: '<svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>',
   calendar: '<svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>',
   alert: '<svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>',
-  printer: '<svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 9V4h12v5M6 18H4a2 2 0 01-2-2v-5a2 2 0 012-2h16a2 2 0 012 2v5a2 2 0 01-2 2h-2M6 14h12v6H6v-6z"/></svg>'
+  printer: '<svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 9V4h12v5M6 18H4a2 2 0 01-2-2v-5a2 2 0 012-2h16a2 2 0 012 2v5a2 2 0 01-2 2h-2M6 14h12v6H6v-6z"/></svg>',
+  eye: '<svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>',
+  eyeOff: '<svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l3.59 3.59m0 0A9.953 9.953 0 0112 5c4.478 0 8.268 2.943 9.543 7a10.025 10.025 0 01-4.132 5.411m0 0L21 21"/></svg>'
 };
 
 const state = {
@@ -26,6 +28,9 @@ const state = {
   orders: [],
   pendingListOrders: [],
   lastSalesTrend: [],
+  lastDashboardData: null,
+  dashboardPrivacy: localStorage.getItem('sneakerflow_dashboard_privacy') === '1',
+  activeModelDropdownRowId: null,
   settings: {
     pix_key: '00000000000',
     pix_name: 'SUA DISTRIBUIDORA LTDA',
@@ -47,6 +52,7 @@ const state = {
 
 // --- INIT ---
 document.addEventListener('DOMContentLoaded', async () => {
+  updateDashboardPrivacyButton();
   await loadSettings();
   await loadFridaysInfo();
   await loadContacts();
@@ -58,8 +64,16 @@ document.addEventListener('DOMContentLoaded', async () => {
   initLabelGenerator();
   updateBackupStatusUI();
 
+  const itemsContainer = document.getElementById('orderItemsTableContainer');
+  if (itemsContainer) {
+    itemsContainer.addEventListener('scroll', () => {
+      if (state.activeModelDropdownRowId) positionOrderItemModelDropdown(state.activeModelDropdownRowId);
+    });
+  }
+
   window.addEventListener('resize', () => {
     if (state.lastSalesTrend) renderChart(state.lastSalesTrend);
+    if (state.activeModelDropdownRowId) closeOrderItemModelDropdown();
   });
 });
 
@@ -213,6 +227,9 @@ function openModal(modalId) {
 }
 
 function closeModal(modalId) {
+  if (modalId === 'modalNewOrder' && typeof closeOrderItemModelDropdown === 'function') {
+    closeOrderItemModelDropdown();
+  }
   const el = document.getElementById(modalId);
   if (el) {
     el.classList.remove('active');
@@ -448,69 +465,116 @@ async function loadFridaysInfo() {
 // ========================================================
 // 1. DASHBOARD CONTROLLER
 // ========================================================
+function toggleDashboardPrivacy() {
+  state.dashboardPrivacy = !state.dashboardPrivacy;
+  localStorage.setItem('sneakerflow_dashboard_privacy', state.dashboardPrivacy ? '1' : '0');
+  updateDashboardPrivacyButton();
+  if (state.lastDashboardData) {
+    renderDashboardData(state.lastDashboardData);
+  }
+}
+
+function updateDashboardPrivacyButton() {
+  const btn = document.getElementById('btnDashboardPrivacy');
+  const iconEl = document.getElementById('dashboardPrivacyIcon');
+  const labelEl = document.getElementById('dashboardPrivacyLabel');
+  if (!btn) return;
+
+  const isHidden = !!state.dashboardPrivacy;
+  btn.setAttribute('aria-pressed', String(isHidden));
+  if (iconEl) iconEl.innerHTML = isHidden ? ICONS.eyeOff : ICONS.eye;
+  if (labelEl) labelEl.textContent = isHidden ? 'Mostrar Valores' : 'Ocultar Valores';
+
+  if (isHidden) {
+    btn.className = 'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold text-white bg-slate-900 border border-slate-900 hover:bg-slate-800 transition shadow-xs';
+  } else {
+    btn.className = 'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 transition shadow-xs';
+  }
+}
+
+function maskMoney(val) {
+  return state.dashboardPrivacy ? 'R$ •••••' : formatCurrency(val);
+}
+
+function maskPct(val) {
+  return state.dashboardPrivacy ? '••%' : `${val}%`;
+}
+
+function maskCount(val, suffix = '') {
+  return state.dashboardPrivacy ? `••${suffix}` : `${val}${suffix}`;
+}
+
 async function loadDashboard() {
   try {
     const res = await fetch(`/api/dashboard?period=${state.currentPeriod}`);
     if (!res.ok) return;
     const data = await res.json();
-
-    const rec = data.receivableSummary;
-    document.getElementById('kpiReceivable').textContent = formatCurrency(rec.total_receivable);
-    document.getElementById('kpiUnpaidOrdersCount').textContent = rec.unpaid_orders_count;
-
-    const summary = data.periodSummary;
-    document.getElementById('kpiTotalRevenue').textContent = formatCurrency(summary.total_revenue);
-    document.getElementById('kpiPaidRatio').textContent = formatCurrency(summary.paid_revenue);
-    document.getElementById('kpiPendingInPeriod').textContent = `Pendente: ${formatCurrency(summary.pending_revenue)}`;
-
-    const profit = data.profitSummary || {};
-    const totalProfitEl = document.getElementById('kpiTotalProfit');
-    if (totalProfitEl) totalProfitEl.textContent = formatCurrency(profit.total_profit ?? summary.total_profit);
-
-    const marginEl = document.getElementById('kpiProfitMargin');
-    if (marginEl) marginEl.textContent = `${summary.profit_margin ?? profit.profit_margin ?? 0}%`;
-
-    const avgWeeklyEl = document.getElementById('kpiAvgWeeklyProfit');
-    if (avgWeeklyEl) {
-      avgWeeklyEl.innerHTML = `${formatCurrency(profit.avg_weekly_profit || 0)} <span class="text-xs font-normal text-slate-500">/ sem</span>`;
-    }
-
-    const avgMonthlyEl = document.getElementById('kpiAvgMonthlyProfit');
-    if (avgMonthlyEl) {
-      avgMonthlyEl.textContent = `${formatCurrency(profit.avg_monthly_profit || 0)} / mês`;
-    }
-
-    // Demonstrativo Detalhado
-    document.getElementById('statGrossRevenue').textContent = formatCurrency(summary.total_revenue);
-    document.getElementById('statTotalCost').textContent = formatCurrency(summary.total_cost ?? profit.total_cost);
-    document.getElementById('statNetProfit').textContent = formatCurrency(summary.total_profit ?? profit.total_profit);
-    document.getElementById('statMarginPct').textContent = `${summary.profit_margin || 0}%`;
-    document.getElementById('statAvgWeekly').textContent = formatCurrency(profit.avg_weekly_profit || 0);
-    document.getElementById('statAvgMonthly').textContent = formatCurrency(profit.avg_monthly_profit || 0);
-
-    const dispBoxes = summary.dispatched_boxes || 0;
-    const totBoxes = summary.total_boxes || 0;
-    const awaiting = Math.max(0, totBoxes - dispBoxes);
-    document.getElementById('statDispatchedRatio').textContent = `${dispBoxes} / ${totBoxes} cx`;
-    document.getElementById('statDispatchedDesc').textContent = `${dispBoxes} despachadas / ${awaiting} a despachar`;
-
-    const labels = {
-      dia: 'Faturamento de hoje',
-      semana: 'Últimos 7 dias',
-      mes: 'Neste mês',
-      ano: 'Neste ano',
-      todos: 'Todo o histórico'
-    };
-    document.getElementById('kpiRevenuePeriodLabel').textContent = labels[state.currentPeriod] || 'No período';
-
-    renderDebtors(data.debtors);
-    state.lastSalesTrend = data.salesTrend || [];
-    renderChart(state.lastSalesTrend);
-    renderTopModels(data.topModels);
-    renderRecentOrders(data.recentOrders);
+    state.lastDashboardData = data;
+    renderDashboardData(data);
   } catch (err) {
     console.error('Error loading dashboard:', err);
   }
+}
+
+function renderDashboardData(data) {
+  if (!data) return;
+
+  const rec = data.receivableSummary;
+  document.getElementById('kpiReceivable').textContent = maskMoney(rec.total_receivable);
+  document.getElementById('kpiUnpaidOrdersCount').textContent = maskCount(rec.unpaid_orders_count);
+
+  const summary = data.periodSummary;
+  document.getElementById('kpiTotalRevenue').textContent = maskMoney(summary.total_revenue);
+  document.getElementById('kpiPaidRatio').textContent = maskMoney(summary.paid_revenue);
+  document.getElementById('kpiPendingInPeriod').textContent = `Pendente: ${maskMoney(summary.pending_revenue)}`;
+
+  const profit = data.profitSummary || {};
+  const totalProfitEl = document.getElementById('kpiTotalProfit');
+  if (totalProfitEl) totalProfitEl.textContent = maskMoney(profit.total_profit ?? summary.total_profit);
+
+  const marginEl = document.getElementById('kpiProfitMargin');
+  if (marginEl) marginEl.textContent = maskPct(summary.profit_margin ?? profit.profit_margin ?? 0);
+
+  const avgWeeklyEl = document.getElementById('kpiAvgWeeklyProfit');
+  if (avgWeeklyEl) {
+    avgWeeklyEl.innerHTML = `${maskMoney(profit.avg_weekly_profit || 0)} <span class="text-xs font-normal text-slate-500">/ sem</span>`;
+  }
+
+  const avgMonthlyEl = document.getElementById('kpiAvgMonthlyProfit');
+  if (avgMonthlyEl) {
+    avgMonthlyEl.textContent = `${maskMoney(profit.avg_monthly_profit || 0)} / mês`;
+  }
+
+  // Demonstrativo Detalhado
+  document.getElementById('statGrossRevenue').textContent = maskMoney(summary.total_revenue);
+  document.getElementById('statTotalCost').textContent = maskMoney(summary.total_cost ?? profit.total_cost);
+  document.getElementById('statNetProfit').textContent = maskMoney(summary.total_profit ?? profit.total_profit);
+  document.getElementById('statMarginPct').textContent = maskPct(summary.profit_margin || 0);
+  document.getElementById('statAvgWeekly').textContent = maskMoney(profit.avg_weekly_profit || 0);
+  document.getElementById('statAvgMonthly').textContent = maskMoney(profit.avg_monthly_profit || 0);
+
+  const dispBoxes = summary.dispatched_boxes || 0;
+  const totBoxes = summary.total_boxes || 0;
+  const awaiting = Math.max(0, totBoxes - dispBoxes);
+  document.getElementById('statDispatchedRatio').textContent = state.dashboardPrivacy ? '•• / •• cx' : `${dispBoxes} / ${totBoxes} cx`;
+  document.getElementById('statDispatchedDesc').textContent = state.dashboardPrivacy
+    ? '•• despachadas / •• a despachar'
+    : `${dispBoxes} despachadas / ${awaiting} a despachar`;
+
+  const labels = {
+    dia: 'Faturamento de hoje',
+    semana: 'Últimos 7 dias',
+    mes: 'Neste mês',
+    ano: 'Neste ano',
+    todos: 'Todo o histórico'
+  };
+  document.getElementById('kpiRevenuePeriodLabel').textContent = labels[state.currentPeriod] || 'No período';
+
+  renderDebtors(data.debtors);
+  state.lastSalesTrend = data.salesTrend || [];
+  renderChart(state.lastSalesTrend);
+  renderTopModels(data.topModels);
+  renderRecentOrders(data.recentOrders);
 }
 
 function changePeriod(period) {
@@ -542,8 +606,8 @@ function renderDebtors(debtors) {
           <img src="${escapeHtml(d.customer_photo || '/assets/client1.svg')}" class="w-10 h-10 rounded-full object-cover border border-slate-200 shrink-0 bg-white" alt="${escapeHtml(d.customer_name)}">
           <div class="min-w-0">
             <h3 class="text-sm font-semibold text-slate-900 truncate">${escapeHtml(d.customer_name)}</h3>
-            <p class="text-xs text-slate-500 truncate">${escapeHtml(d.customer_phone || 'Sem telefone')} · ${d.pending_orders_count} pendência(s)</p>
-            <div class="text-sm font-bold text-rose-600 mt-0.5 tabular-nums">${formatCurrency(d.total_debt)}</div>
+            <p class="text-xs text-slate-500 truncate">${escapeHtml(d.customer_phone || 'Sem telefone')} · ${maskCount(d.pending_orders_count)} pendência(s)</p>
+            <div class="text-sm font-bold text-rose-600 mt-0.5 tabular-nums">${maskMoney(d.total_debt)}</div>
           </div>
         </div>
         <a href="${waUrl}" target="_blank" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 transition shrink-0" title="Abrir WhatsApp com cobrança" aria-label="Abrir WhatsApp com cobrança">
@@ -577,6 +641,21 @@ function renderChart(trend) {
     ctx.font = '500 13px Inter, sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText('Nenhuma venda registrada nos últimos 14 dias', w / 2, h / 2);
+    return;
+  }
+
+  if (state.dashboardPrivacy) {
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.strokeRect(1, 1, w - 2, h - 2);
+    ctx.fillStyle = '#64748b';
+    ctx.font = '600 13px Inter, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('Gráfico financeiro oculto pelo modo privacidade', w / 2, h / 2 - 6);
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '400 12px Inter, sans-serif';
+    ctx.fillText('Clique em "Mostrar Valores" no topo do Dashboard para visualizar', w / 2, h / 2 + 16);
     return;
   }
 
@@ -665,12 +744,12 @@ function renderTopModels(models) {
         <div class="min-w-0">
           <div class="text-sm font-semibold text-slate-900 truncate">${escapeHtml(m.model_name)}</div>
           <div class="text-xs text-slate-500 tabular-nums">
-            ${formatCurrency(m.total_value)} ${m.total_profit !== undefined ? `· <span class="text-emerald-600 font-medium">+${formatCurrency(m.total_profit)}</span>` : ''}
+            ${maskMoney(m.total_value)} ${m.total_profit !== undefined ? `· <span class="text-emerald-600 font-medium">+${maskMoney(m.total_profit)}</span>` : ''}
           </div>
         </div>
       </div>
       <span class="px-2.5 py-1 rounded-md bg-white border border-slate-200 text-xs font-semibold text-slate-700 shrink-0 tabular-nums">
-        ${m.total_boxes} cx
+        ${maskCount(m.total_boxes, ' cx')}
       </span>
     </div>
   `).join('');
@@ -701,11 +780,11 @@ function renderRecentOrders(orders) {
           ` : ''}
         </div>
       </td>
-      <td class="py-3 px-4 text-xs font-semibold text-slate-700 whitespace-nowrap tabular-nums">${o.total_boxes} cx</td>
-      <td class="py-3 px-4 text-xs font-semibold text-slate-900 whitespace-nowrap tabular-nums">${formatCurrency(o.total_amount)}</td>
+      <td class="py-3 px-4 text-xs font-semibold text-slate-700 whitespace-nowrap tabular-nums">${maskCount(o.total_boxes, ' cx')}</td>
+      <td class="py-3 px-4 text-xs font-semibold text-slate-900 whitespace-nowrap tabular-nums">${maskMoney(o.total_amount)}</td>
       <td class="py-3 px-4 whitespace-nowrap">
         <span class="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/70 tabular-nums">
-          +${formatCurrency(o.total_profit)}
+          +${maskMoney(o.total_profit)}
         </span>
       </td>
       <td class="py-3 px-4 whitespace-nowrap">
@@ -717,7 +796,7 @@ function renderRecentOrders(orders) {
       <td class="py-3 px-4 whitespace-nowrap">
         <button type="button" onclick="openOrderFromDashboard(${o.id})" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold transition cursor-pointer ${isFullPaid ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100' : isPartial ? 'bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100' : 'bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100'}" title="Clique para abrir e gerenciar na aba de Pedidos" aria-label="Abrir pedido para atualizar pagamento">
           ${isFullPaid ? ICONS.check : ICONS.clock}
-          <span>${isFullPaid ? 'Quitado' : isPartial ? `Parcial (${formatCurrency(paidAmt)})` : 'Pendente'}</span>
+          <span>${isFullPaid ? 'Quitado' : isPartial ? `Parcial (${maskMoney(paidAmt)})` : 'Pendente'}</span>
         </button>
       </td>
       <td class="py-3 px-4 whitespace-nowrap text-right">
@@ -1801,15 +1880,14 @@ function addOrderItemRow(modelId = '', modelName = '', color = '', cut = 'baixa'
   if (!pairsPerGrade || pairsPerGrade <= 0) pairsPerGrade = 12;
 
   const isCustom = !modelId && modelName && modelName !== 'Sem Modelo';
+  const resolvedModelName = selectedModelObj ? selectedModelObj.name : (modelName || '');
+  const searchDisplayVal = isCustom ? '+ Outro modelo' : (selectedModelObj ? selectedModelObj.name : '');
+  const hiddenModelVal = isCustom ? 'custom' : (modelId ? String(modelId) : '');
+  const hasSelection = Boolean(hiddenModelVal);
 
   const row = document.createElement('div');
   row.className = 'order-item-row grid grid-cols-1 md:grid-cols-[2.1fr_1.6fr_1.8fr_0.8fr_1fr_1.2fr_1.2fr_32px] gap-2 items-start p-2.5 rounded-lg bg-slate-50 border border-slate-200';
   row.id = rowId;
-
-  const modelOptions = state.models.map(m => {
-    const isSel = modelId && Number(modelId) === Number(m.id) ? 'selected' : '';
-    return `<option value="${m.id}" data-name="${escapeHtml(m.name)}" data-cost="${m.last_purchase_price || 0}" data-special="${m.is_special_grade ? 1 : 0}" data-pairs="${m.pairs_per_grade || 12}" data-notes="${escapeHtml(m.special_grade_notes || '')}" ${isSel}>${escapeHtml(m.name)}</option>`;
-  }).join('');
 
   const colorDatalistOptions = selectedModelObj && selectedModelObj.photos
     ? selectedModelObj.photos.map(p => {
@@ -1821,13 +1899,26 @@ function addOrderItemRow(modelId = '', modelName = '', color = '', cut = 'baixa'
     : '';
 
   row.innerHTML = `
-    <div>
+    <div class="item-model-combobox relative">
       <label class="md:hidden block text-[10px] font-semibold uppercase text-slate-500 mb-1">Modelo</label>
-      <select class="item-model-select w-full px-2.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-slate-900" onchange="onOrderItemModelChange('${rowId}', this)">
-        <option value="">Selecione o modelo...</option>
-        ${modelOptions}
-        <option value="custom" ${isCustom ? 'selected' : ''}>+ Outro modelo...</option>
-      </select>
+      <div class="relative">
+        <svg class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2 pointer-events-none" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+        <input type="text"
+          class="item-model-search w-full pl-8 pr-6 py-1.5 rounded-md border border-slate-300 bg-white text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:border-slate-900"
+          placeholder="Buscar modelo ou marca..."
+          value="${escapeHtml(searchDisplayVal)}"
+          autocomplete="off"
+          onfocus="openOrderItemModelDropdown('${rowId}')"
+          oninput="onOrderItemModelSearchInput('${rowId}', this.value)"
+          onkeydown="onOrderItemModelKeyDown(event, '${rowId}')">
+        <button type="button"
+          class="item-model-clear ${hasSelection ? '' : 'hidden'} absolute right-1.5 top-1.5 text-slate-400 hover:text-slate-700 transition"
+          onclick="clearOrderItemModel('${rowId}')"
+          title="Limpar modelo" aria-label="Limpar modelo">
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <input type="hidden" class="item-model-select" value="${escapeHtml(hiddenModelVal)}" data-name="${escapeHtml(resolvedModelName)}">
       <input type="text" class="item-model-custom w-full px-2.5 py-1.5 rounded-md border border-slate-300 text-xs mt-1.5 ${isCustom ? '' : 'hidden'}" placeholder="Nome do modelo" value="${escapeHtml(modelName)}">
     </div>
     <div>
@@ -1927,10 +2018,234 @@ function onOrderItemCutChange(rowId, selectEl) {
   recalcOrderTotals();
 }
 
-function onOrderItemModelChange(rowId, selectEl) {
+function normalizeSearchText(str) {
+  return String(str || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+}
+
+function positionOrderItemModelDropdown(rowId) {
+  const row = document.getElementById(rowId);
+  const listEl = document.getElementById('orderItemModelDropdownList');
+  if (!row || !listEl || listEl.classList.contains('hidden')) return;
+
+  const input = row.querySelector('.item-model-search');
+  if (!input) return;
+  const rect = input.getBoundingClientRect();
+  const minWidth = Math.max(rect.width, 280);
+  const maxLeft = Math.max(8, window.innerWidth - minWidth - 12);
+  listEl.style.left = `${Math.min(rect.left, maxLeft)}px`;
+  listEl.style.width = `${minWidth}px`;
+
+  const spaceBelow = window.innerHeight - rect.bottom - 12;
+  if (spaceBelow < 180 && rect.top > 220) {
+    listEl.style.top = 'auto';
+    listEl.style.bottom = `${window.innerHeight - rect.top + 4}px`;
+  } else {
+    listEl.style.bottom = 'auto';
+    listEl.style.top = `${rect.bottom + 4}px`;
+  }
+}
+
+function openOrderItemModelDropdown(rowId) {
+  state.activeModelDropdownRowId = rowId;
+  const row = document.getElementById(rowId);
+  const searchInput = row ? row.querySelector('.item-model-search') : null;
+  const hiddenInput = row ? row.querySelector('.item-model-select') : null;
+  const currentId = hiddenInput ? hiddenInput.value : '';
+  const query = searchInput ? searchInput.value : '';
+
+  // When focusing an already-selected model, show the full list initially so the user can easily switch
+  let effectiveQuery = query;
+  if (currentId && currentId !== 'custom') {
+    const curModel = (state.models || []).find(m => Number(m.id) === Number(currentId));
+    if (curModel && normalizeSearchText(query) === normalizeSearchText(curModel.name)) {
+      effectiveQuery = '';
+    }
+  } else if (currentId === 'custom' && query === '+ Outro modelo') {
+    effectiveQuery = '';
+  }
+
+  filterOrderItemModelDropdown(rowId, effectiveQuery);
+}
+
+function closeOrderItemModelDropdown() {
+  state.activeModelDropdownRowId = null;
+  const listEl = document.getElementById('orderItemModelDropdownList');
+  if (listEl) listEl.classList.add('hidden');
+}
+
+function onOrderItemModelSearchInput(rowId, query) {
+  state.activeModelDropdownRowId = rowId;
+  const row = document.getElementById(rowId);
+  if (row) {
+    const clearBtn = row.querySelector('.item-model-clear');
+    const hiddenInput = row.querySelector('.item-model-select');
+    if (clearBtn) {
+      clearBtn.classList.toggle('hidden', !query.trim() && !(hiddenInput && hiddenInput.value));
+    }
+    if (!query.trim() && hiddenInput) {
+      hiddenInput.value = '';
+      hiddenInput.dataset.name = '';
+    }
+  }
+  filterOrderItemModelDropdown(rowId, query);
+}
+
+function onOrderItemModelKeyDown(e, rowId) {
+  if (e.key === 'Escape') {
+    closeOrderItemModelDropdown();
+    return;
+  }
+  if (e.key === 'Enter') {
+    const listEl = document.getElementById('orderItemModelDropdownList');
+    if (listEl && !listEl.classList.contains('hidden')) {
+      e.preventDefault();
+      const firstOption = listEl.querySelector('[data-model-option]');
+      if (firstOption) firstOption.click();
+    }
+  }
+}
+
+function filterOrderItemModelDropdown(rowId, query = '') {
+  const listEl = document.getElementById('orderItemModelDropdownList');
+  const row = document.getElementById(rowId);
+  if (!listEl || !row) return;
+
+  const hiddenInput = row.querySelector('.item-model-select');
+  const currentId = hiddenInput ? hiddenInput.value : '';
+  const allModels = state.models || [];
+  const q = normalizeSearchText(query);
+
+  const filtered = !q
+    ? allModels
+    : allModels.filter(m =>
+        normalizeSearchText(m.name).includes(q) ||
+        normalizeSearchText(m.brand).includes(q)
+      );
+
+  const displayList = filtered.slice(0, 50);
+  let html = '';
+
+  if (displayList.length === 0) {
+    html += `<div class="p-3 text-center text-xs text-slate-500">Nenhum modelo encontrado para "${escapeHtml(query)}".</div>`;
+  } else {
+    html += displayList.map(m => {
+      const isSelected = currentId && currentId !== 'custom' && Number(currentId) === Number(m.id);
+      const primaryPhoto = (m.photos && (m.photos.find(p => p.is_primary === 1) || m.photos[0])) || null;
+      const thumbUrl = primaryPhoto ? primaryPhoto.url : '/assets/sneaker-default.svg';
+      const gradeBadge = m.is_special_grade ? `Esp. ${m.pairs_per_grade || 12}p` : `${m.pairs_per_grade || 12}p`;
+
+      return `
+        <div data-model-option="1" onclick="selectOrderItemModel('${rowId}', ${m.id})"
+          class="px-3 py-2 hover:bg-slate-100 cursor-pointer flex items-center justify-between gap-2 ${isSelected ? 'bg-slate-100 font-semibold' : ''}">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <img src="${escapeHtml(thumbUrl)}" alt="" class="w-8 h-8 rounded object-cover border border-slate-200 bg-slate-50 shrink-0">
+            <div class="min-w-0">
+              <span class="block text-xs font-semibold text-slate-900 truncate">${escapeHtml(m.name)}</span>
+              <span class="block text-[11px] text-slate-500 truncate">${escapeHtml(m.brand || 'Sem marca')} · ${formatCurrency(m.last_purchase_price || 0)}/par · ${gradeBadge}</span>
+            </div>
+          </div>
+          ${isSelected ? `<svg class="w-4 h-4 text-slate-900 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"></polyline></svg>` : ''}
+        </div>
+      `;
+    }).join('');
+
+    if (filtered.length > 50) {
+      html += `<div class="p-2 text-center text-[11px] text-slate-400 bg-slate-50 font-medium">Mostrando 50 de ${filtered.length} modelos · Digite para refinar</div>`;
+    }
+  }
+
+  const rawSearchText = (row.querySelector('.item-model-search')?.value || '').trim();
+  const safeCustomSeed = rawSearchText === '+ Outro modelo' ? '' : rawSearchText;
+  html += `
+    <div onclick="selectOrderItemCustomModel('${rowId}', decodeURIComponent('${encodeURIComponent(safeCustomSeed)}'))"
+      class="px-3 py-2 bg-slate-50 hover:bg-slate-100 cursor-pointer text-xs font-semibold text-slate-700 flex items-center gap-1.5 border-t border-slate-200">
+      <span>+ Outro modelo${safeCustomSeed ? `: "${escapeHtml(safeCustomSeed)}"` : ' (personalizado)'}</span>
+    </div>
+  `;
+
+  listEl.innerHTML = html;
+  listEl.classList.remove('hidden');
+  positionOrderItemModelDropdown(rowId);
+}
+
+function selectOrderItemModel(rowId, modelId) {
   const row = document.getElementById(rowId);
   if (!row) return;
+  const mod = (state.models || []).find(m => Number(m.id) === Number(modelId));
+  if (!mod) return;
+
+  const hiddenInput = row.querySelector('.item-model-select');
+  const searchInput = row.querySelector('.item-model-search');
+  const clearBtn = row.querySelector('.item-model-clear');
   const customInput = row.querySelector('.item-model-custom');
+
+  if (hiddenInput) {
+    hiddenInput.value = String(mod.id);
+    hiddenInput.dataset.name = mod.name;
+  }
+  if (searchInput) searchInput.value = mod.name;
+  if (clearBtn) clearBtn.classList.remove('hidden');
+  if (customInput) customInput.classList.add('hidden');
+
+  closeOrderItemModelDropdown();
+  applyOrderItemModelSelection(rowId, mod);
+}
+
+function selectOrderItemCustomModel(rowId, seedName = '') {
+  const row = document.getElementById(rowId);
+  if (!row) return;
+  const hiddenInput = row.querySelector('.item-model-select');
+  const searchInput = row.querySelector('.item-model-search');
+  const clearBtn = row.querySelector('.item-model-clear');
+  const customInput = row.querySelector('.item-model-custom');
+  const datalist = document.getElementById(`colors_${rowId}`);
+
+  if (hiddenInput) {
+    hiddenInput.value = 'custom';
+    hiddenInput.dataset.name = '';
+  }
+  if (searchInput) searchInput.value = '+ Outro modelo';
+  if (clearBtn) clearBtn.classList.remove('hidden');
+  if (datalist) datalist.innerHTML = '';
+  if (customInput) {
+    customInput.classList.remove('hidden');
+    if (seedName) customInput.value = seedName;
+    customInput.focus();
+  }
+  closeOrderItemModelDropdown();
+  recalcOrderTotals();
+}
+
+function clearOrderItemModel(rowId) {
+  const row = document.getElementById(rowId);
+  if (!row) return;
+  const hiddenInput = row.querySelector('.item-model-select');
+  const searchInput = row.querySelector('.item-model-search');
+  const clearBtn = row.querySelector('.item-model-clear');
+  const customInput = row.querySelector('.item-model-custom');
+  const datalist = document.getElementById(`colors_${rowId}`);
+
+  if (hiddenInput) {
+    hiddenInput.value = '';
+    hiddenInput.dataset.name = '';
+  }
+  if (customInput) {
+    customInput.value = '';
+    customInput.classList.add('hidden');
+  }
+  if (clearBtn) clearBtn.classList.add('hidden');
+  if (datalist) datalist.innerHTML = '';
+  if (searchInput) {
+    searchInput.value = '';
+    searchInput.focus();
+  }
+  openOrderItemModelDropdown(rowId);
+  recalcOrderTotals();
+}
+
+function applyOrderItemModelSelection(rowId, mod) {
+  const row = document.getElementById(rowId);
+  if (!row || !mod) return;
   const costInput = row.querySelector('.item-cost');
   const priceInput = row.querySelector('.item-price');
   const colorInput = row.querySelector('.item-color');
@@ -1939,60 +2254,57 @@ function onOrderItemModelChange(rowId, selectEl) {
   const pairsInput = row.querySelector('.item-pairs-per-grade');
   const datalist = document.getElementById(`colors_${rowId}`);
 
-  if (selectEl.value === 'custom') {
-    customInput.classList.remove('hidden');
-    if (datalist) datalist.innerHTML = '';
-  } else {
-    customInput.classList.add('hidden');
-    if (selectEl.value) {
-      const selectedOpt = selectEl.options[selectEl.selectedIndex];
-      const modelCost = Number(selectedOpt.dataset.cost) || 0;
-      const isSpecial = selectedOpt.dataset.special === '1';
-      const modPairs = Number(selectedOpt.dataset.pairs) || 12;
-      const modNotes = selectedOpt.dataset.notes || '';
+  const modelCost = Number(mod.last_purchase_price) || 0;
+  const isSpecial = Number(mod.is_special_grade) === 1;
+  const modPairs = Number(mod.pairs_per_grade) || 12;
+  const modNotes = mod.special_grade_notes || '';
+  const photos = mod.photos || [];
 
-      const mod = state.models.find(m => Number(m.id) === Number(selectEl.value));
-      const photos = mod && mod.photos ? mod.photos : [];
-
-      if (datalist) {
-        datalist.innerHTML = photos.map(p => {
-          const customCost = (p.cost_price && p.cost_price > 0 && p.cost_price !== modelCost)
-            ? ` (Custo R$ ${formatCurrency(p.cost_price)})`
-            : '';
-          return `<option value="${escapeHtml(p.color || '')}">${escapeHtml(p.color || '')}${customCost}</option>`;
-        }).join('');
-      }
-
-      // Check current color or use model cost
-      let effectiveCost = modelCost;
-      const currentColor = colorInput?.value.trim().toLowerCase();
-      const matched = photos.find(p => (p.color || '').trim().toLowerCase() === currentColor);
-      if (matched && matched.cost_price && Number(matched.cost_price) > 0) {
-        effectiveCost = Number(matched.cost_price);
-      }
-
-      if (effectiveCost > 0) {
-        costInput.value = effectiveCost;
-        if (priceInput) priceInput.value = (effectiveCost + 4).toFixed(2);
-      }
-
-      if (isSpecial) {
-        if (cutSelect) cutSelect.value = 'especial';
-        if (notesInput) {
-          notesInput.classList.remove('hidden');
-          notesInput.value = modNotes;
-        }
-        if (pairsInput) pairsInput.value = modPairs || 12;
-      } else {
-        if (cutSelect && cutSelect.value === 'especial') cutSelect.value = 'baixa';
-        if (notesInput) notesInput.classList.add('hidden');
-        if (pairsInput) pairsInput.value = modPairs || 12;
-      }
-    } else if (datalist) {
-      datalist.innerHTML = '';
-    }
+  if (datalist) {
+    datalist.innerHTML = photos.map(p => {
+      const customCost = (p.cost_price && p.cost_price > 0 && p.cost_price !== modelCost)
+        ? ` (Custo R$ ${formatCurrency(p.cost_price)})`
+        : '';
+      return `<option value="${escapeHtml(p.color || '')}">${escapeHtml(p.color || '')}${customCost}</option>`;
+    }).join('');
   }
+
+  let effectiveCost = modelCost;
+  const currentColor = colorInput?.value.trim().toLowerCase();
+  const matched = photos.find(p => (p.color || '').trim().toLowerCase() === currentColor);
+  if (matched && matched.cost_price && Number(matched.cost_price) > 0) {
+    effectiveCost = Number(matched.cost_price);
+  }
+
+  if (effectiveCost > 0) {
+    costInput.value = effectiveCost;
+    if (priceInput) priceInput.value = (effectiveCost + 4).toFixed(2);
+  }
+
+  if (isSpecial) {
+    if (cutSelect) cutSelect.value = 'especial';
+    if (notesInput) {
+      notesInput.classList.remove('hidden');
+      notesInput.value = modNotes;
+    }
+    if (pairsInput) pairsInput.value = modPairs || 12;
+  } else {
+    if (cutSelect && cutSelect.value === 'especial') cutSelect.value = 'baixa';
+    if (notesInput) notesInput.classList.add('hidden');
+    if (pairsInput) pairsInput.value = modPairs || 12;
+  }
+
   recalcOrderTotals();
+}
+
+function onOrderItemModelChange(rowId, selectEl) {
+  if (!selectEl) return;
+  if (selectEl.value === 'custom') {
+    selectOrderItemCustomModel(rowId);
+  } else if (selectEl.value) {
+    const mod = (state.models || []).find(m => Number(m.id) === Number(selectEl.value));
+    if (mod) applyOrderItemModelSelection(rowId, mod);
+  }
 }
 
 function onOrderPaymentStatusChange() {
@@ -2210,13 +2522,15 @@ async function handleSaveOrder(e) {
     let modelName = '';
     let modelId = null;
 
-    if (selModel.value === 'custom') {
-      modelName = customInput.value.trim() || 'Sem Modelo';
-    } else if (selModel.value) {
+    if (selModel && selModel.value === 'custom') {
+      modelName = customInput ? (customInput.value.trim() || 'Sem Modelo') : 'Sem Modelo';
+    } else if (selModel && selModel.value) {
       modelId = Number(selModel.value);
-      modelName = selModel.options[selModel.selectedIndex].dataset.name || 'Sem Modelo';
+      const matchedModel = (state.models || []).find(m => Number(m.id) === modelId);
+      modelName = selModel.dataset.name || (matchedModel ? matchedModel.name : '') || 'Sem Modelo';
     } else {
-      modelName = 'Sem Modelo';
+      const typedSearch = r.querySelector('.item-model-search')?.value.trim();
+      modelName = typedSearch || 'Sem Modelo';
     }
 
     const color = r.querySelector('.item-color').value.trim() || 'Padrão';
@@ -5561,5 +5875,12 @@ document.addEventListener('click', (e) => {
   const linkCombo = document.getElementById('linkSupplierCombobox');
   if (linkCombo && !linkCombo.contains(e.target)) {
     closeLinkSupplierDropdown();
+  }
+  const modelDrop = document.getElementById('orderItemModelDropdownList');
+  if (modelDrop && !modelDrop.classList.contains('hidden')) {
+    const clickedCombobox = e.target.closest ? e.target.closest('.item-model-combobox') : null;
+    if (!clickedCombobox && !modelDrop.contains(e.target)) {
+      closeOrderItemModelDropdown();
+    }
   }
 });
