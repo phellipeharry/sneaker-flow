@@ -31,6 +31,7 @@ const state = {
   lastDashboardData: null,
   dashboardPrivacy: localStorage.getItem('sneakerflow_dashboard_privacy') === '1',
   activeModelDropdownRowId: null,
+  activeColorDropdownRowId: null,
   settings: {
     pix_key: '00000000000',
     pix_name: 'SUA DISTRIBUIDORA LTDA',
@@ -40,10 +41,13 @@ const state = {
   lastFriday: '',
   quickDates: null,
   contactFilterType: 'cliente',
+  modelCategoryFilter: 'todos',
   selectedFileBase64: null,
   selectedFileName: '',
   selectedContactPhotoBase64: null,
   selectedContactPhotoName: '',
+  selectedProfileContactPhotoBase64: null,
+  selectedProfileContactPhotoName: '',
   importContactsDraft: [],
   importFileName: '',
   importDropzoneBound: false,
@@ -68,12 +72,14 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (itemsContainer) {
     itemsContainer.addEventListener('scroll', () => {
       if (state.activeModelDropdownRowId) positionOrderItemModelDropdown(state.activeModelDropdownRowId);
+      if (state.activeColorDropdownRowId) positionOrderItemColorDropdown(state.activeColorDropdownRowId);
     });
   }
 
   window.addEventListener('resize', () => {
     if (state.lastSalesTrend) renderChart(state.lastSalesTrend);
     if (state.activeModelDropdownRowId) closeOrderItemModelDropdown();
+    if (state.activeColorDropdownRowId) closeOrderItemColorDropdown();
   });
 });
 
@@ -226,11 +232,17 @@ function openModal(modalId) {
   }
 }
 
+let modalMouseDownTarget = null;
+
 function closeModal(modalId) {
-  if (modalId === 'modalNewOrder' && typeof closeOrderItemModelDropdown === 'function') {
-    closeOrderItemModelDropdown();
+  if (modalId === 'modalNewOrder') {
+    if (typeof closeOrderItemModelDropdown === 'function') closeOrderItemModelDropdown();
+    if (typeof closeOrderItemColorDropdown === 'function') closeOrderItemColorDropdown();
   }
   const el = document.getElementById(modalId);
+  if (el && modalId === 'modalNewModel' && el.classList.contains('active') && typeof saveNewModelDraft === 'function') {
+    saveNewModelDraft();
+  }
   if (el) {
     el.classList.remove('active');
     if (!document.querySelector('.modal-overlay.active')) {
@@ -243,10 +255,15 @@ function closeModal(modalId) {
   }
 }
 
+window.addEventListener('mousedown', (e) => {
+  modalMouseDownTarget = e.target;
+});
+
 window.addEventListener('click', (e) => {
-  if (e.target.classList.contains('modal-overlay')) {
+  if (e.target.classList && e.target.classList.contains('modal-overlay') && modalMouseDownTarget === e.target) {
     closeModal(e.target.id);
   }
+  modalMouseDownTarget = null;
 });
 
 window.addEventListener('keydown', (e) => {
@@ -814,9 +831,18 @@ function renderRecentOrders(orders) {
   }).join('');
 }
 
-function openOrderFromDashboard(orderId) {
+function openOrderDetails(orderId) {
+  closeModal('modalContactProfile');
   switchTab('tab-orders');
   editOrder(orderId);
+}
+
+function openOrderFromDashboard(orderId) {
+  openOrderDetails(orderId);
+}
+
+function openOrderFromContactProfile(orderId) {
+  openOrderDetails(orderId);
 }
 
 // ========================================================
@@ -1704,6 +1730,7 @@ function selectModelSupplier(id) {
     if (clearBtn) clearBtn.classList.remove('hidden');
   }
   closeModelSupplierDropdown();
+  if (typeof saveNewModelDraft === 'function') saveNewModelDraft();
 }
 
 function clearModelSupplierSelection() {
@@ -1717,6 +1744,7 @@ function clearModelSupplierSelection() {
     searchInput.focus();
   }
   if (clearBtn) clearBtn.classList.add('hidden');
+  if (typeof saveNewModelDraft === 'function') saveNewModelDraft();
   openModelSupplierDropdown();
 }
 
@@ -1889,14 +1917,7 @@ function addOrderItemRow(modelId = '', modelName = '', color = '', cut = 'baixa'
   row.className = 'order-item-row grid grid-cols-1 md:grid-cols-[2.1fr_1.6fr_1.8fr_0.8fr_1fr_1.2fr_1.2fr_32px] gap-2 items-start p-2.5 rounded-lg bg-slate-50 border border-slate-200';
   row.id = rowId;
 
-  const colorDatalistOptions = selectedModelObj && selectedModelObj.photos
-    ? selectedModelObj.photos.map(p => {
-        const costHint = (p.cost_price && p.cost_price > 0 && p.cost_price !== selectedModelObj.last_purchase_price)
-          ? ` (Custo R$ ${formatCurrency(p.cost_price)})`
-          : '';
-        return `<option value="${escapeHtml(p.color || '')}">${escapeHtml(p.color || '')}${costHint}</option>`;
-      }).join('')
-    : '';
+  const hasColorSelection = Boolean(color && String(color).trim());
 
   row.innerHTML = `
     <div class="item-model-combobox relative">
@@ -1921,10 +1942,26 @@ function addOrderItemRow(modelId = '', modelName = '', color = '', cut = 'baixa'
       <input type="hidden" class="item-model-select" value="${escapeHtml(hiddenModelVal)}" data-name="${escapeHtml(resolvedModelName)}">
       <input type="text" class="item-model-custom w-full px-2.5 py-1.5 rounded-md border border-slate-300 text-xs mt-1.5 ${isCustom ? '' : 'hidden'}" placeholder="Nome do modelo" value="${escapeHtml(modelName)}">
     </div>
-    <div>
+    <div class="item-color-combobox relative">
       <label class="md:hidden block text-[10px] font-semibold uppercase text-slate-500 mb-1">Cor</label>
-      <input type="text" list="colors_${rowId}" class="item-color w-full px-2.5 py-1.5 rounded-md border border-slate-300 text-xs text-slate-900 focus:outline-none focus:border-slate-900" placeholder="Ex: Preto / Branco" value="${escapeHtml(color)}" oninput="onOrderItemColorChange('${rowId}', this)" onchange="onOrderItemColorChange('${rowId}', this)" required>
-      <datalist id="colors_${rowId}">${colorDatalistOptions}</datalist>
+      <div class="relative">
+        <svg class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2 pointer-events-none" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+        <input type="text"
+          class="item-color w-full pl-8 pr-6 py-1.5 rounded-md border border-slate-300 bg-white text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:border-slate-900"
+          placeholder="Buscar ou digitar cor..."
+          value="${escapeHtml(color)}"
+          autocomplete="off"
+          onfocus="openOrderItemColorDropdown('${rowId}')"
+          oninput="onOrderItemColorSearchInput('${rowId}', this)"
+          onkeydown="onOrderItemColorKeyDown(event, '${rowId}')"
+          required>
+        <button type="button"
+          class="item-color-clear ${hasColorSelection ? '' : 'hidden'} absolute right-1.5 top-1.5 text-slate-400 hover:text-slate-700 transition"
+          onclick="clearOrderItemColor('${rowId}')"
+          title="Limpar cor" aria-label="Limpar cor">
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+        </button>
+      </div>
     </div>
     <div>
       <label class="md:hidden block text-[10px] font-semibold uppercase text-slate-500 mb-1">Grade</label>
@@ -2022,15 +2059,15 @@ function normalizeSearchText(str) {
   return String(str || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 }
 
-function positionOrderItemModelDropdown(rowId) {
+function positionFloatingDropdown(rowId, dropdownId, inputSelector, minWidthPx = 280) {
   const row = document.getElementById(rowId);
-  const listEl = document.getElementById('orderItemModelDropdownList');
+  const listEl = document.getElementById(dropdownId);
   if (!row || !listEl || listEl.classList.contains('hidden')) return;
 
-  const input = row.querySelector('.item-model-search');
+  const input = row.querySelector(inputSelector);
   if (!input) return;
   const rect = input.getBoundingClientRect();
-  const minWidth = Math.max(rect.width, 280);
+  const minWidth = Math.max(rect.width, minWidthPx);
   const maxLeft = Math.max(8, window.innerWidth - minWidth - 12);
   listEl.style.left = `${Math.min(rect.left, maxLeft)}px`;
   listEl.style.width = `${minWidth}px`;
@@ -2045,7 +2082,12 @@ function positionOrderItemModelDropdown(rowId) {
   }
 }
 
+function positionOrderItemModelDropdown(rowId) {
+  positionFloatingDropdown(rowId, 'orderItemModelDropdownList', '.item-model-search', 280);
+}
+
 function openOrderItemModelDropdown(rowId) {
+  closeOrderItemColorDropdown();
   state.activeModelDropdownRowId = rowId;
   const row = document.getElementById(rowId);
   const searchInput = row ? row.querySelector('.item-model-search') : null;
@@ -2117,10 +2159,13 @@ function filterOrderItemModelDropdown(rowId, query = '') {
 
   const filtered = !q
     ? allModels
-    : allModels.filter(m =>
-        normalizeSearchText(m.name).includes(q) ||
-        normalizeSearchText(m.brand).includes(q)
-      );
+    : allModels.filter(m => {
+        const catMeta = MODEL_CATEGORIES[m.category || ''];
+        const catText = catMeta ? catMeta.label : '';
+        return normalizeSearchText(m.name).includes(q) ||
+          normalizeSearchText(m.brand).includes(q) ||
+          normalizeSearchText(catText).includes(q);
+      });
 
   const displayList = filtered.slice(0, 50);
   let html = '';
@@ -2133,6 +2178,8 @@ function filterOrderItemModelDropdown(rowId, query = '') {
       const primaryPhoto = (m.photos && (m.photos.find(p => p.is_primary === 1) || m.photos[0])) || null;
       const thumbUrl = primaryPhoto ? primaryPhoto.url : '/assets/sneaker-default.svg';
       const gradeBadge = m.is_special_grade ? `Esp. ${m.pairs_per_grade || 12}p` : `${m.pairs_per_grade || 12}p`;
+      const catMeta = MODEL_CATEGORIES[m.category || ''];
+      const catSuffix = catMeta ? ` · ${catMeta.label}` : '';
 
       return `
         <div data-model-option="1" onclick="selectOrderItemModel('${rowId}', ${m.id})"
@@ -2141,7 +2188,7 @@ function filterOrderItemModelDropdown(rowId, query = '') {
             <img src="${escapeHtml(thumbUrl)}" alt="" class="w-8 h-8 rounded object-cover border border-slate-200 bg-slate-50 shrink-0">
             <div class="min-w-0">
               <span class="block text-xs font-semibold text-slate-900 truncate">${escapeHtml(m.name)}</span>
-              <span class="block text-[11px] text-slate-500 truncate">${escapeHtml(m.brand || 'Sem marca')} · ${formatCurrency(m.last_purchase_price || 0)}/par · ${gradeBadge}</span>
+              <span class="block text-[11px] text-slate-500 truncate">${escapeHtml(m.brand || 'Sem marca')}${catSuffix} · ${formatCurrency(m.last_purchase_price || 0)}/par · ${gradeBadge}</span>
             </div>
           </div>
           ${isSelected ? `<svg class="w-4 h-4 text-slate-900 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"></polyline></svg>` : ''}
@@ -2198,7 +2245,6 @@ function selectOrderItemCustomModel(rowId, seedName = '') {
   const searchInput = row.querySelector('.item-model-search');
   const clearBtn = row.querySelector('.item-model-clear');
   const customInput = row.querySelector('.item-model-custom');
-  const datalist = document.getElementById(`colors_${rowId}`);
 
   if (hiddenInput) {
     hiddenInput.value = 'custom';
@@ -2206,13 +2252,13 @@ function selectOrderItemCustomModel(rowId, seedName = '') {
   }
   if (searchInput) searchInput.value = '+ Outro modelo';
   if (clearBtn) clearBtn.classList.remove('hidden');
-  if (datalist) datalist.innerHTML = '';
   if (customInput) {
     customInput.classList.remove('hidden');
     if (seedName) customInput.value = seedName;
     customInput.focus();
   }
   closeOrderItemModelDropdown();
+  if (state.activeColorDropdownRowId === rowId) openOrderItemColorDropdown(rowId);
   recalcOrderTotals();
 }
 
@@ -2223,7 +2269,6 @@ function clearOrderItemModel(rowId) {
   const searchInput = row.querySelector('.item-model-search');
   const clearBtn = row.querySelector('.item-model-clear');
   const customInput = row.querySelector('.item-model-custom');
-  const datalist = document.getElementById(`colors_${rowId}`);
 
   if (hiddenInput) {
     hiddenInput.value = '';
@@ -2234,7 +2279,6 @@ function clearOrderItemModel(rowId) {
     customInput.classList.add('hidden');
   }
   if (clearBtn) clearBtn.classList.add('hidden');
-  if (datalist) datalist.innerHTML = '';
   if (searchInput) {
     searchInput.value = '';
     searchInput.focus();
@@ -2252,22 +2296,12 @@ function applyOrderItemModelSelection(rowId, mod) {
   const cutSelect = row.querySelector('.item-cut');
   const notesInput = row.querySelector('.item-grade-notes');
   const pairsInput = row.querySelector('.item-pairs-per-grade');
-  const datalist = document.getElementById(`colors_${rowId}`);
 
   const modelCost = Number(mod.last_purchase_price) || 0;
   const isSpecial = Number(mod.is_special_grade) === 1;
   const modPairs = Number(mod.pairs_per_grade) || 12;
   const modNotes = mod.special_grade_notes || '';
   const photos = mod.photos || [];
-
-  if (datalist) {
-    datalist.innerHTML = photos.map(p => {
-      const customCost = (p.cost_price && p.cost_price > 0 && p.cost_price !== modelCost)
-        ? ` (Custo R$ ${formatCurrency(p.cost_price)})`
-        : '';
-      return `<option value="${escapeHtml(p.color || '')}">${escapeHtml(p.color || '')}${customCost}</option>`;
-    }).join('');
-  }
 
   let effectiveCost = modelCost;
   const currentColor = colorInput?.value.trim().toLowerCase();
@@ -2295,6 +2329,180 @@ function applyOrderItemModelSelection(rowId, mod) {
   }
 
   recalcOrderTotals();
+  if (state.activeColorDropdownRowId === rowId) {
+    openOrderItemColorDropdown(rowId);
+  }
+}
+
+// --- COMBOBOX DE COR COM FOTOS NOS ITENS DO PEDIDO ---
+function getOrderItemSelectedModel(row) {
+  if (!row) return null;
+  const selModel = row.querySelector('.item-model-select');
+  if (!selModel || !selModel.value || selModel.value === 'custom') return null;
+  return (state.models || []).find(m => Number(m.id) === Number(selModel.value)) || null;
+}
+
+function positionOrderItemColorDropdown(rowId) {
+  positionFloatingDropdown(rowId, 'orderItemColorDropdownList', '.item-color', 260);
+}
+
+function openOrderItemColorDropdown(rowId) {
+  closeOrderItemModelDropdown();
+  state.activeColorDropdownRowId = rowId;
+  const row = document.getElementById(rowId);
+  const colorInput = row ? row.querySelector('.item-color') : null;
+  const query = colorInput ? colorInput.value : '';
+  const mod = getOrderItemSelectedModel(row);
+  const photos = mod && Array.isArray(mod.photos) ? mod.photos : [];
+
+  // When focusing an already-selected variation color, show all variations first so switching is easy
+  let effectiveQuery = query;
+  if (query && photos.some(p => normalizeSearchText(p.color) === normalizeSearchText(query))) {
+    effectiveQuery = '';
+  }
+
+  filterOrderItemColorDropdown(rowId, effectiveQuery);
+}
+
+function closeOrderItemColorDropdown() {
+  state.activeColorDropdownRowId = null;
+  const listEl = document.getElementById('orderItemColorDropdownList');
+  if (listEl) listEl.classList.add('hidden');
+}
+
+function onOrderItemColorSearchInput(rowId, inputEl) {
+  state.activeColorDropdownRowId = rowId;
+  const row = document.getElementById(rowId);
+  if (row) {
+    const clearBtn = row.querySelector('.item-color-clear');
+    if (clearBtn) clearBtn.classList.toggle('hidden', !inputEl.value.trim());
+  }
+  onOrderItemColorChange(rowId, inputEl);
+  filterOrderItemColorDropdown(rowId, inputEl.value);
+}
+
+function onOrderItemColorKeyDown(e, rowId) {
+  if (e.key === 'Escape') {
+    closeOrderItemColorDropdown();
+    return;
+  }
+  if (e.key === 'Enter') {
+    const listEl = document.getElementById('orderItemColorDropdownList');
+    if (listEl && !listEl.classList.contains('hidden')) {
+      e.preventDefault();
+      const firstOption = listEl.querySelector('[data-color-option]');
+      if (firstOption) {
+        firstOption.click();
+      } else {
+        closeOrderItemColorDropdown();
+      }
+    }
+  }
+}
+
+function filterOrderItemColorDropdown(rowId, query = '') {
+  const listEl = document.getElementById('orderItemColorDropdownList');
+  const row = document.getElementById(rowId);
+  if (!listEl || !row) return;
+
+  const mod = getOrderItemSelectedModel(row);
+  const photos = mod && Array.isArray(mod.photos) ? mod.photos : [];
+  const colorInput = row.querySelector('.item-color');
+  const rawTyped = (colorInput?.value || '').trim();
+  const currentNorm = normalizeSearchText(rawTyped);
+  const q = normalizeSearchText(query);
+
+  const filtered = !q
+    ? photos
+    : photos.filter(p => normalizeSearchText(p.color || 'Padrão').includes(q));
+
+  const displayList = filtered.slice(0, 50);
+  let html = '';
+
+  if (!mod) {
+    html += `<div class="p-3 text-center text-xs text-slate-500">Selecione um modelo cadastrado para ver fotos ou digite a cor livremente.</div>`;
+  } else if (photos.length === 0) {
+    html += `<div class="p-3 text-center text-xs text-slate-500">Este modelo não possui variações de cor cadastradas.</div>`;
+  } else if (displayList.length === 0) {
+    html += `<div class="p-3 text-center text-xs text-slate-500">Nenhuma cor encontrada para "${escapeHtml(query)}".</div>`;
+  } else {
+    const baseCost = Number(mod.last_purchase_price) || 0;
+    html += displayList.map(p => {
+      const colorName = p.color || 'Padrão';
+      const isSelected = Boolean(currentNorm) && normalizeSearchText(colorName) === currentNorm;
+      const thumbUrl = p.url || '/assets/sneaker-default.svg';
+      const hasCustomCost = p.cost_price && Number(p.cost_price) > 0;
+      const effCost = hasCustomCost ? Number(p.cost_price) : baseCost;
+      const customCostLabel = (hasCustomCost && effCost !== baseCost) ? ' · Custo específico' : '';
+      const coverBadge = Number(p.is_primary) === 1
+        ? `<span class="px-1.5 py-0.5 rounded bg-slate-900 text-white text-[9px] font-bold uppercase tracking-wide shrink-0">Capa</span>`
+        : '';
+
+      return `
+        <div data-color-option="1" onclick="selectOrderItemColor('${rowId}', decodeURIComponent('${encodeURIComponent(colorName)}'))"
+          class="px-3 py-2 hover:bg-slate-100 cursor-pointer flex items-center justify-between gap-2 ${isSelected ? 'bg-slate-100 font-semibold' : ''}">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <img src="${escapeHtml(thumbUrl)}" alt="" class="w-8 h-8 rounded object-cover border border-slate-200 bg-slate-50 shrink-0">
+            <div class="min-w-0">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span class="block text-xs font-semibold text-slate-900 truncate">${escapeHtml(colorName)}</span>
+                ${coverBadge}
+              </div>
+              <span class="block text-[11px] text-slate-500 truncate">${formatCurrency(effCost)}/par${customCostLabel}</span>
+            </div>
+          </div>
+          ${isSelected ? `<svg class="w-4 h-4 text-slate-900 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"></polyline></svg>` : ''}
+        </div>
+      `;
+    }).join('');
+
+    if (filtered.length > 50) {
+      html += `<div class="p-2 text-center text-[11px] text-slate-400 bg-slate-50 font-medium">Mostrando 50 de ${filtered.length} cores · Digite para refinar</div>`;
+    }
+  }
+
+  const matchesExactPhoto = currentNorm && photos.some(p => normalizeSearchText(p.color || 'Padrão') === currentNorm);
+  if (rawTyped && !matchesExactPhoto) {
+    html += `
+      <div data-color-option="1" onclick="selectOrderItemColor('${rowId}', decodeURIComponent('${encodeURIComponent(rawTyped)}'))"
+        class="px-3 py-2 bg-slate-50 hover:bg-slate-100 cursor-pointer text-xs font-semibold text-slate-700 flex items-center gap-1.5 border-t border-slate-200">
+        <span>+ Usar cor: "${escapeHtml(rawTyped)}"</span>
+      </div>
+    `;
+  }
+
+  listEl.innerHTML = html;
+  listEl.classList.remove('hidden');
+  positionOrderItemColorDropdown(rowId);
+}
+
+function selectOrderItemColor(rowId, colorName) {
+  const row = document.getElementById(rowId);
+  if (!row) return;
+  const colorInput = row.querySelector('.item-color');
+  const clearBtn = row.querySelector('.item-color-clear');
+  if (colorInput) {
+    colorInput.value = colorName;
+  }
+  if (clearBtn) {
+    clearBtn.classList.toggle('hidden', !String(colorName || '').trim());
+  }
+  closeOrderItemColorDropdown();
+  if (colorInput) onOrderItemColorChange(rowId, colorInput);
+}
+
+function clearOrderItemColor(rowId) {
+  const row = document.getElementById(rowId);
+  if (!row) return;
+  const colorInput = row.querySelector('.item-color');
+  const clearBtn = row.querySelector('.item-color-clear');
+  if (clearBtn) clearBtn.classList.add('hidden');
+  if (colorInput) {
+    colorInput.value = '';
+    colorInput.focus();
+    onOrderItemColorChange(rowId, colorInput);
+  }
+  openOrderItemColorDropdown(rowId);
 }
 
 function onOrderItemModelChange(rowId, selectEl) {
@@ -2671,6 +2879,12 @@ async function sendOrderWhatsApp(orderId) {
 // ========================================================
 // 3. SHOE MODELS & PHOTOS
 // ========================================================
+const MODEL_CATEGORIES = {
+  chinelo: { label: 'Chinelo', badgeClass: 'bg-cyan-50 text-cyan-800 border-cyan-200' },
+  infantil_bebe: { label: 'Infantil / Bebê', badgeClass: 'bg-amber-50 text-amber-800 border-amber-200' },
+  adulto: { label: 'Adulto', badgeClass: 'bg-slate-100 text-slate-700 border-slate-200' }
+};
+
 async function loadModels() {
   try {
     const res = await fetch('/api/models');
@@ -2679,11 +2893,36 @@ async function loadModels() {
     state.models = models;
     document.getElementById('countModels').textContent = models.length;
 
-    renderModels(models);
+    updateModelCategoryCounts();
+    filterModels();
     populateModelSelects(models);
   } catch (err) {
     console.error('Error loading models:', err);
   }
+}
+
+function updateModelCategoryCounts() {
+  const group = document.getElementById('modelCategoryFilterGroup');
+  if (!group) return;
+  const models = state.models || [];
+  const counts = {
+    todos: models.length,
+    chinelo: models.filter(m => m.category === 'chinelo').length,
+    infantil_bebe: models.filter(m => m.category === 'infantil_bebe').length,
+    adulto: models.filter(m => m.category === 'adulto').length
+  };
+  const baseLabels = {
+    todos: 'Todos',
+    chinelo: 'Chinelo',
+    infantil_bebe: 'Infantil / Bebê',
+    adulto: 'Adulto'
+  };
+  group.querySelectorAll('.filter-btn').forEach(btn => {
+    const cat = btn.dataset.category;
+    if (cat && baseLabels[cat]) {
+      btn.textContent = `${baseLabels[cat]} (${counts[cat] || 0})`;
+    }
+  });
 }
 
 function populateModelSelects(models) {
@@ -2693,14 +2932,57 @@ function populateModelSelects(models) {
   }
 }
 
+function filterModelsByCategory(category) {
+  state.modelCategoryFilter = category || 'todos';
+  const group = document.getElementById('modelCategoryFilterGroup');
+  if (group) {
+    group.querySelectorAll('.filter-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.category === state.modelCategoryFilter);
+    });
+  }
+  filterModels();
+}
+
 function filterModels() {
-  const q = document.getElementById('modelSearchInput').value.toLowerCase().trim();
-  const filtered = state.models.filter(m =>
-    m.name.toLowerCase().includes(q) ||
-    (m.brand && m.brand.toLowerCase().includes(q)) ||
-    (m.description && m.description.toLowerCase().includes(q))
-  );
+  const rawQuery = document.getElementById('modelSearchInput')?.value || '';
+  const q = normalizeSearchText(rawQuery);
+  const catFilter = state.modelCategoryFilter || 'todos';
+
+  const filtered = (state.models || []).filter(m => {
+    if (catFilter !== 'todos' && (m.category || '') !== catFilter) {
+      return false;
+    }
+    if (!q) return true;
+    const catMeta = MODEL_CATEGORIES[m.category || ''];
+    const catLabel = catMeta ? catMeta.label : '';
+    return normalizeSearchText(m.name).includes(q) ||
+      normalizeSearchText(m.brand).includes(q) ||
+      normalizeSearchText(m.description).includes(q) ||
+      normalizeSearchText(catLabel).includes(q);
+  });
   renderModels(filtered);
+}
+
+async function quickUpdateModelCategory(modelId, newCategory) {
+  try {
+    const res = await fetch(`/api/models/${modelId}/category`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ category: newCategory })
+    });
+    if (res.ok) {
+      const target = (state.models || []).find(m => Number(m.id) === Number(modelId));
+      if (target) target.category = newCategory;
+      updateModelCategoryCounts();
+      filterModels();
+      const label = MODEL_CATEGORIES[newCategory]?.label || 'Sem categoria';
+      showToast(`Categoria atualizada para ${label}.`);
+    } else {
+      showToast('Erro ao atualizar categoria.', 'error');
+    }
+  } catch (err) {
+    showToast('Erro de conexão ao atualizar categoria.', 'error');
+  }
 }
 
 // State for product registration & profile variations
@@ -2713,7 +2995,17 @@ let profileNewVarPhotoName = '';
 function renderModels(models) {
   const container = document.getElementById('modelsGridContainer');
   if (!models || models.length === 0) {
-    container.innerHTML = `
+    const hasAnyModels = (state.models || []).length > 0;
+    container.innerHTML = hasAnyModels
+      ? `
+      <div class="col-span-full bg-white rounded-xl border border-slate-200 p-12 text-center shadow-xs">
+        <p class="text-sm text-slate-500 mb-4">Nenhum modelo encontrado para o filtro ou busca selecionada.</p>
+        <button onclick="document.getElementById('modelSearchInput').value=''; filterModelsByCategory('todos');" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 transition">
+          Limpar Filtros
+        </button>
+      </div>
+    `
+      : `
       <div class="col-span-full bg-white rounded-xl border border-slate-200 p-12 text-center shadow-xs">
         <p class="text-sm text-slate-500 mb-4">Nenhum modelo cadastrado.</p>
         <button onclick="openNewModelModal()" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 transition">
@@ -2771,9 +3063,19 @@ function renderModels(models) {
       <div class="bg-white rounded-xl border border-slate-200 shadow-xs flex flex-col overflow-hidden">
         <!-- Header -->
         <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between gap-3">
-          <div class="min-w-0 cursor-pointer" onclick="openModelProfile(${m.id})">
-            <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">${escapeHtml(m.brand || 'Sem Marca')}</div>
-            <h3 class="text-base font-bold text-slate-900 truncate mt-0.5 hover:text-slate-700 transition">${escapeHtml(m.name)}</h3>
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">${escapeHtml(m.brand || 'Sem Marca')}</span>
+              <select onchange="quickUpdateModelCategory(${m.id}, this.value)"
+                class="px-1.5 py-0.5 rounded text-[10px] font-semibold border cursor-pointer focus:outline-none ${MODEL_CATEGORIES[m.category]?.badgeClass || 'bg-white text-slate-500 border-slate-200 border-dashed'}"
+                title="Definir ou alterar categoria do calçado" aria-label="Categoria do modelo">
+                <option value="" ${!m.category ? 'selected' : ''}>+ Categoria</option>
+                <option value="chinelo" ${m.category === 'chinelo' ? 'selected' : ''}>Chinelo</option>
+                <option value="infantil_bebe" ${m.category === 'infantil_bebe' ? 'selected' : ''}>Infantil / Bebê</option>
+                <option value="adulto" ${m.category === 'adulto' ? 'selected' : ''}>Adulto</option>
+              </select>
+            </div>
+            <h3 class="text-base font-bold text-slate-900 truncate mt-0.5 hover:text-slate-700 transition cursor-pointer" onclick="openModelProfile(${m.id})">${escapeHtml(m.name)}</h3>
             ${m.is_special_grade ? `
               <div class="mt-1">
                 <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
@@ -2885,9 +3187,108 @@ function toggleSpecialGradeFields(scope) {
   }
 }
 
-// --- NEW MODEL MODAL WITH COLOR VARIATIONS ---
-function openNewModelModal() {
+// --- NEW MODEL MODAL WITH COLOR VARIATIONS & DRAFT ---
+const NEW_MODEL_DRAFT_KEY = 'sneakerflow_new_model_draft';
+let newModelDraftMemory = null;
+
+function hasMeaningfulModelDraft(draft) {
+  if (!draft) return false;
+  if ((draft.name || '').trim()) return true;
+  if ((draft.brand || '').trim()) return true;
+  if ((draft.price || '').trim()) return true;
+  if ((draft.supplierId || '').trim()) return true;
+  if ((draft.description || '').trim()) return true;
+  if (draft.isSpecialGrade) return true;
+  if (draft.pairsPerGrade && String(draft.pairsPerGrade) !== '12') return true;
+  if ((draft.specialGradeNotes || '').trim()) return true;
+  return Array.isArray(draft.variations) && draft.variations.some(v =>
+    (v.color || '').trim() ||
+    (v.cost_price !== undefined && v.cost_price !== '' && v.cost_price !== null) ||
+    Boolean(v.photo_data)
+  );
+}
+
+function collectNewModelDraft() {
+  return {
+    name: document.getElementById('modelName')?.value || '',
+    brand: document.getElementById('modelBrand')?.value || '',
+    category: document.getElementById('modelCategory')?.value || '',
+    price: document.getElementById('modelLastPrice')?.value || '',
+    supplierId: document.getElementById('modelSupplierSelect')?.value || '',
+    description: document.getElementById('modelDescription')?.value || '',
+    isSpecialGrade: Boolean(document.getElementById('modelIsSpecialGrade')?.checked),
+    pairsPerGrade: document.getElementById('modelPairsPerGrade')?.value || '12',
+    specialGradeNotes: document.getElementById('modelSpecialGradeNotes')?.value || '',
+    variations: (newModelVariations || []).map(v => ({
+      id: v.id,
+      color: v.color || '',
+      cost_price: v.cost_price ?? '',
+      cut_type: v.cut_type || 'baixa',
+      photo_data: v.photo_data || null,
+      filename: v.filename || '',
+      preview: v.preview || '/assets/sneaker-default.svg'
+    }))
+  };
+}
+
+function saveNewModelDraft() {
+  const modal = document.getElementById('modalNewModel');
+  if (!modal || !modal.classList.contains('active')) return;
+
+  const draft = collectNewModelDraft();
+  if (!hasMeaningfulModelDraft(draft)) {
+    newModelDraftMemory = null;
+    try { localStorage.removeItem(NEW_MODEL_DRAFT_KEY); } catch (_) {}
+    return;
+  }
+
+  newModelDraftMemory = draft;
+  try {
+    const storageDraft = {
+      ...draft,
+      variations: draft.variations.map(v => {
+        const keepInlinePhoto = v.photo_data && v.photo_data.length <= 200000;
+        return {
+          ...v,
+          photo_data: keepInlinePhoto ? v.photo_data : null,
+          preview: keepInlinePhoto ? v.preview : '/assets/sneaker-default.svg'
+        };
+      })
+    };
+    localStorage.setItem(NEW_MODEL_DRAFT_KEY, JSON.stringify(storageDraft));
+  } catch (_) {}
+}
+
+function getNewModelDraft() {
+  if (hasMeaningfulModelDraft(newModelDraftMemory)) {
+    return newModelDraftMemory;
+  }
+  try {
+    const raw = localStorage.getItem(NEW_MODEL_DRAFT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return hasMeaningfulModelDraft(parsed) ? parsed : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function clearNewModelDraft() {
+  newModelDraftMemory = null;
+  try { localStorage.removeItem(NEW_MODEL_DRAFT_KEY); } catch (_) {}
+  const banner = document.getElementById('newModelDraftBanner');
+  if (banner) banner.classList.add('hidden');
+}
+
+function resetNewModelFormFresh() {
   document.getElementById('formNewModel').reset();
+  const banner = document.getElementById('newModelDraftBanner');
+  if (banner) banner.classList.add('hidden');
+  const catEl = document.getElementById('modelCategory');
+  if (catEl) {
+    const activeCat = state.modelCategoryFilter;
+    catEl.value = ['chinelo', 'infantil_bebe', 'adulto'].includes(activeCat) ? activeCat : '';
+  }
   populateModelSupplier();
   const chk = document.getElementById('modelIsSpecialGrade');
   if (chk) chk.checked = false;
@@ -2899,6 +3300,48 @@ function openNewModelModal() {
   if (opts) opts.classList.add('hidden');
   newModelVariations = [];
   addNewModelVariationRow();
+}
+
+function discardNewModelDraft() {
+  clearNewModelDraft();
+  resetNewModelFormFresh();
+  showToast('Rascunho descartado. Formulário limpo.');
+}
+
+function openNewModelModal() {
+  const draft = getNewModelDraft();
+  if (draft) {
+    document.getElementById('formNewModel').reset();
+    if (document.getElementById('modelName')) document.getElementById('modelName').value = draft.name || '';
+    if (document.getElementById('modelBrand')) document.getElementById('modelBrand').value = draft.brand || '';
+    if (document.getElementById('modelCategory')) document.getElementById('modelCategory').value = draft.category || '';
+    if (document.getElementById('modelLastPrice')) document.getElementById('modelLastPrice').value = draft.price || '';
+    populateModelSupplier(draft.supplierId || null);
+    if (document.getElementById('modelDescription')) document.getElementById('modelDescription').value = draft.description || '';
+
+    const chk = document.getElementById('modelIsSpecialGrade');
+    if (chk) chk.checked = Boolean(draft.isSpecialGrade);
+    const pairs = document.getElementById('modelPairsPerGrade');
+    if (pairs) pairs.value = draft.pairsPerGrade || '12';
+    const notes = document.getElementById('modelSpecialGradeNotes');
+    if (notes) notes.value = draft.specialGradeNotes || '';
+    const opts = document.getElementById('newModelSpecialGradeOptions');
+    if (opts) opts.classList.toggle('hidden', !draft.isSpecialGrade);
+
+    newModelVariations = (Array.isArray(draft.variations) && draft.variations.length > 0)
+      ? draft.variations.map(v => ({ ...v }))
+      : [];
+    if (newModelVariations.length === 0) {
+      addNewModelVariationRow();
+    } else {
+      renderNewModelVariations();
+    }
+
+    const banner = document.getElementById('newModelDraftBanner');
+    if (banner) banner.classList.remove('hidden');
+  } else {
+    resetNewModelFormFresh();
+  }
   openModal('modalNewModel');
 }
 
@@ -2914,16 +3357,21 @@ function addNewModelVariationRow() {
     preview: '/assets/sneaker-default.svg'
   });
   renderNewModelVariations();
+  saveNewModelDraft();
 }
 
 function removeNewModelVariationRow(id) {
   newModelVariations = newModelVariations.filter(v => v.id !== id);
   renderNewModelVariations();
+  saveNewModelDraft();
 }
 
 function updateNewModelVariationField(id, field, val) {
   const item = newModelVariations.find(v => v.id === id);
-  if (item) item[field] = val;
+  if (item) {
+    item[field] = val;
+    saveNewModelDraft();
+  }
 }
 
 function handleNewModelVarFile(id, event) {
@@ -2938,6 +3386,7 @@ function handleNewModelVarFile(id, event) {
     item.photo_data = ev.target.result;
     item.preview = ev.target.result;
     renderNewModelVariations();
+    saveNewModelDraft();
   };
   reader.readAsDataURL(file);
 }
@@ -2979,6 +3428,7 @@ async function handleCreateModel(e) {
   e.preventDefault();
   const name = document.getElementById('modelName').value.trim();
   const brand = document.getElementById('modelBrand').value.trim();
+  const category = document.getElementById('modelCategory')?.value || '';
   const price = document.getElementById('modelLastPrice').value;
   const supplierId = document.getElementById('modelSupplierSelect').value;
   const desc = document.getElementById('modelDescription').value.trim();
@@ -3004,6 +3454,7 @@ async function handleCreateModel(e) {
       body: JSON.stringify({
         name,
         brand,
+        category,
         last_purchase_price: Number(price) || 0,
         supplier_id: supplierId ? Number(supplierId) : null,
         description: desc,
@@ -3016,9 +3467,9 @@ async function handleCreateModel(e) {
 
     if (res.ok) {
       showToast('Modelo cadastrado com sucesso.');
+      clearNewModelDraft();
+      resetNewModelFormFresh();
       closeModal('modalNewModel');
-      document.getElementById('formNewModel').reset();
-      newModelVariations = [];
       await loadModels();
     } else {
       const err = await res.json();
@@ -3066,6 +3517,8 @@ function renderModelProfile(model) {
   document.getElementById('profileModelTitle').textContent = model.name;
   document.getElementById('profileEditName').value = model.name || '';
   document.getElementById('profileEditBrand').value = model.brand || '';
+  const profileCatEl = document.getElementById('profileEditCategory');
+  if (profileCatEl) profileCatEl.value = model.category || '';
   document.getElementById('profileEditDesc').value = model.description || '';
 
   const isSpecial = Number(model.is_special_grade) === 1;
@@ -3200,6 +3653,7 @@ async function handleUpdateModelProfile(e) {
   const modelId = document.getElementById('profileModelId').value;
   const name = document.getElementById('profileEditName').value.trim();
   const brand = document.getElementById('profileEditBrand').value.trim();
+  const category = document.getElementById('profileEditCategory')?.value || '';
   const description = document.getElementById('profileEditDesc').value.trim();
   const isSpecialGrade = document.getElementById('profileEditIsSpecialGrade')?.checked ? 1 : 0;
   const pairsPerGrade = Math.max(1, Number(document.getElementById('profileEditPairsPerGrade')?.value) || 12);
@@ -3212,6 +3666,7 @@ async function handleUpdateModelProfile(e) {
       body: JSON.stringify({
         name,
         brand,
+        category,
         description,
         is_special_grade: isSpecialGrade,
         pairs_per_grade: pairsPerGrade,
@@ -3618,6 +4073,25 @@ async function loadContacts() {
   }
 }
 
+const CONTACT_NATIONALITIES = {
+  brasil: { code: 'BR', label: 'Brasil', badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200/80' },
+  argentina: { code: 'AR', label: 'Argentina', badgeClass: 'bg-sky-50 text-sky-700 border-sky-200/80' },
+  paraguai: { code: 'PY', label: 'Paraguai', badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200/80' },
+  uruguai: { code: 'UY', label: 'Uruguai', badgeClass: 'bg-blue-50 text-blue-700 border-blue-200/80' },
+  outro: { code: 'EXT', label: 'Outro país', badgeClass: 'bg-slate-100 text-slate-700 border-slate-200' }
+};
+
+function getContactNationalityMeta(nationality) {
+  const clean = normalizeSearchText(nationality);
+  if (!clean) return CONTACT_NATIONALITIES.brasil;
+  if (CONTACT_NATIONALITIES[clean]) return CONTACT_NATIONALITIES[clean];
+  if (['brasileiro', 'brasileira', 'br'].includes(clean)) return CONTACT_NATIONALITIES.brasil;
+  if (['argentino', 'ar'].includes(clean)) return CONTACT_NATIONALITIES.argentina;
+  if (['paraguaio', 'paraguaia', 'py'].includes(clean)) return CONTACT_NATIONALITIES.paraguai;
+  if (['uruguaio', 'uruguaia', 'uy'].includes(clean)) return CONTACT_NATIONALITIES.uruguai;
+  return CONTACT_NATIONALITIES.outro;
+}
+
 function filterContactsType(type) {
   state.contactFilterType = type;
   document.getElementById('btnFilterClients').classList.toggle('active', type === 'cliente');
@@ -3627,13 +4101,16 @@ function filterContactsType(type) {
 }
 
 function applyContactFilters() {
-  const q = (document.getElementById('contactSearchInput')?.value || '').toLowerCase().trim();
+  const q = normalizeSearchText(document.getElementById('contactSearchInput')?.value || '');
   const filtered = state.contacts.filter(c => {
     const matchesType = !state.contactFilterType || c.type === state.contactFilterType;
+    const natMeta = getContactNationalityMeta(c.nationality);
     const matchesQuery = !q ||
-      (c.name && c.name.toLowerCase().includes(q)) ||
-      (c.phone && c.phone.toLowerCase().includes(q)) ||
-      (c.notes && c.notes.toLowerCase().includes(q));
+      normalizeSearchText(c.name).includes(q) ||
+      normalizeSearchText(c.phone).includes(q) ||
+      normalizeSearchText(c.notes).includes(q) ||
+      normalizeSearchText(natMeta.label).includes(q) ||
+      normalizeSearchText(natMeta.code).includes(q);
     return matchesType && matchesQuery;
   });
   renderContacts(filtered);
@@ -3662,25 +4139,41 @@ function renderContacts(contacts) {
     const isClient = c.type === 'cliente';
     const waUrl = getWhatsAppUrl(c.phone);
     const hasDebt = isClient && c.total_debt > 0;
+    const natMeta = getContactNationalityMeta(c.nationality);
 
     return `
       <div class="bg-white rounded-xl border ${hasDebt ? 'border-rose-200' : 'border-slate-200'} p-5 shadow-xs flex flex-col justify-between gap-4 hover:border-slate-300 transition">
         <div class="flex items-start gap-3.5">
-          <img src="${escapeHtml(c.photo_url || (isClient ? '/assets/client1.svg' : '/assets/supplier1.svg'))}" class="w-11 h-11 rounded-full object-cover border border-slate-200 bg-slate-50 shrink-0" alt="${escapeHtml(c.name)}">
+          <img src="${escapeHtml(c.photo_url || (isClient ? '/assets/client1.svg' : '/assets/supplier1.svg'))}"
+            onclick="openContactProfileModal(${c.id})"
+            class="w-11 h-11 rounded-full object-cover border border-slate-200 bg-slate-50 shrink-0 cursor-pointer hover:ring-2 hover:ring-slate-300 transition"
+            alt="${escapeHtml(c.name)}" title="Abrir perfil completo">
           <div class="min-w-0 flex-1">
-            <div class="flex items-center justify-between gap-2">
-              <h3 class="text-sm font-bold text-slate-900 truncate">${escapeHtml(c.name)}</h3>
-              <span class="px-2 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wide shrink-0 ${isClient ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/70' : 'bg-blue-50 text-blue-700 border border-blue-200/70'}">
-                ${isClient ? 'Cliente' : 'Fornecedor'}
-              </span>
+            <div class="flex items-start justify-between gap-2">
+              <h3 onclick="openContactProfileModal(${c.id})"
+                class="text-sm font-bold text-slate-900 truncate cursor-pointer hover:text-slate-700 transition"
+                title="Abrir perfil completo">${escapeHtml(c.name)}</h3>
+              <div class="flex items-center gap-1 shrink-0">
+                <span class="px-1.5 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wide border ${natMeta.badgeClass}" title="Nacionalidade: ${escapeHtml(natMeta.label)}">
+                  ${escapeHtml(natMeta.code)}
+                </span>
+                <span class="px-2 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wide ${isClient ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/70' : 'bg-blue-50 text-blue-700 border border-blue-200/70'}">
+                  ${isClient ? 'Cliente' : 'Fornecedor'}
+                </span>
+              </div>
             </div>
-            <div class="flex items-center gap-1.5 text-xs text-slate-500 mt-1">
-              ${ICONS.phone}
-              <span>${escapeHtml(c.phone || 'Sem telefone')}</span>
+            <div class="flex items-center gap-2 text-xs text-slate-500 mt-1">
+              <span class="inline-flex items-center gap-1.5 min-w-0 truncate">
+                ${ICONS.phone}
+                <span class="truncate">${escapeHtml(c.phone || 'Sem telefone')}</span>
+              </span>
+              <span class="text-slate-300">·</span>
+              <span class="text-[11px] font-medium text-slate-600 shrink-0">${escapeHtml(natMeta.label)}</span>
             </div>
 
             ${isClient ? `
-              <div class="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+              <div class="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs">
+                <span class="text-slate-500">${c.total_orders || 0} ${(c.total_orders || 0) === 1 ? 'pedido' : 'pedidos'}</span>
                 <span class="text-slate-500">Comprado: <strong class="text-slate-900 tabular-nums">${formatCurrency(c.total_spent)}</strong></span>
                 ${hasDebt ? `<span class="text-rose-600 font-semibold tabular-nums">Pendente: ${formatCurrency(c.total_debt)}</span>` : '<span class="text-emerald-600 font-medium">Em dia</span>'}
               </div>
@@ -3694,13 +4187,16 @@ function renderContacts(contacts) {
           </div>
         </div>
 
-        <div class="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+        <div class="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-slate-100">
           ${c.phone ? `
             <a href="${waUrl}" target="_blank" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 transition">
               ${ICONS.chat}
               <span>WhatsApp</span>
             </a>
           ` : ''}
+          <button onclick="openContactProfileModal(${c.id})" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-900 bg-slate-100 border border-slate-200 hover:bg-slate-200 transition">
+            <span>Perfil</span>
+          </button>
           <button onclick="openEditContactModal(${c.id})" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 transition">
             ${ICONS.edit}
             <span>Editar</span>
@@ -3723,6 +4219,8 @@ function openNewContactModal() {
 
   const defaultType = state.contactFilterType === 'fornecedor' ? 'fornecedor' : 'cliente';
   document.getElementById('contactType').value = defaultType;
+  const natEl = document.getElementById('contactNationality');
+  if (natEl) natEl.value = 'brasil';
   document.getElementById('contactPhotoPreview').src = defaultType === 'fornecedor' ? '/assets/supplier1.svg' : '/assets/client1.svg';
   state.selectedContactPhotoBase64 = null;
   state.selectedContactPhotoName = '';
@@ -3745,6 +4243,8 @@ function openEditContactModal(contactId) {
   document.getElementById('contactType').value = contact.type || 'cliente';
   document.getElementById('contactName').value = contact.name || '';
   document.getElementById('contactPhone').value = contact.phone || '';
+  const natEl = document.getElementById('contactNationality');
+  if (natEl) natEl.value = contact.nationality || 'brasil';
   document.getElementById('contactNotes').value = contact.notes || '';
   document.getElementById('contactPhotoPreview').src = contact.photo_url || (contact.type === 'fornecedor' ? '/assets/supplier1.svg' : '/assets/client1.svg');
   document.getElementById('contactPhotoInput').value = '';
@@ -3755,16 +4255,61 @@ function openEditContactModal(contactId) {
   openModal('modalNewContact');
 }
 
+function readContactPhotoFile(file, onLoad) {
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = (ev) => onLoad(ev.target.result, file.name);
+  reader.readAsDataURL(file);
+}
+
 function handleContactPhotoSelected(e) {
   const file = e.target.files[0];
-  if (!file) return;
-  state.selectedContactPhotoName = file.name;
-  const reader = new FileReader();
-  reader.onload = (ev) => {
-    state.selectedContactPhotoBase64 = ev.target.result;
-    document.getElementById('contactPhotoPreview').src = state.selectedContactPhotoBase64;
-  };
-  reader.readAsDataURL(file);
+  readContactPhotoFile(file, (dataUrl, fileName) => {
+    state.selectedContactPhotoName = fileName;
+    state.selectedContactPhotoBase64 = dataUrl;
+    document.getElementById('contactPhotoPreview').src = dataUrl;
+  });
+}
+
+function handleProfileContactPhotoSelected(e) {
+  const file = e.target.files[0];
+  readContactPhotoFile(file, (dataUrl, fileName) => {
+    state.selectedProfileContactPhotoName = fileName;
+    state.selectedProfileContactPhotoBase64 = dataUrl;
+    document.getElementById('profileContactFormAvatar').src = dataUrl;
+  });
+}
+
+async function uploadContactAvatarIfNeeded(base64Data, filename, currentUrl) {
+  if (!base64Data) return currentUrl;
+  const upRes = await fetch('/api/upload', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      data: base64Data,
+      filename: filename || 'avatar.png'
+    })
+  });
+  if (upRes.ok) {
+    const upData = await upRes.json();
+    return upData.url || currentUrl;
+  }
+  return currentUrl;
+}
+
+async function saveContactPayload(editId, payload) {
+  const url = editId ? `/api/contacts/${editId}` : '/api/contacts';
+  const method = editId ? 'PUT' : 'POST';
+  const res = await fetch(url, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Erro ao salvar contato.');
+  }
+  return res.json();
 }
 
 async function handleSaveContact(e) {
@@ -3773,54 +4318,264 @@ async function handleSaveContact(e) {
   const type = document.getElementById('contactType').value;
   const name = document.getElementById('contactName').value.trim();
   const phone = document.getElementById('contactPhone').value.trim();
+  const nationality = document.getElementById('contactNationality')?.value || 'brasil';
   const notes = document.getElementById('contactNotes').value.trim();
   let photoUrl = document.getElementById('contactCurrentPhoto').value;
 
   try {
-    // Upload avatar first if user chose a new photo
-    if (state.selectedContactPhotoBase64) {
-      const upRes = await fetch('/api/upload', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          data: state.selectedContactPhotoBase64,
-          filename: state.selectedContactPhotoName || 'avatar.png'
-        })
-      });
-      if (upRes.ok) {
-        const upData = await upRes.json();
-        photoUrl = upData.url;
-      }
-    }
+    photoUrl = await uploadContactAvatarIfNeeded(
+      state.selectedContactPhotoBase64,
+      state.selectedContactPhotoName,
+      photoUrl
+    );
 
-    const url = editId ? `/api/contacts/${editId}` : '/api/contacts';
-    const method = editId ? 'PUT' : 'POST';
-
-    const payload = { type, name, phone, notes };
+    const payload = { type, name, phone, nationality, notes };
     if (photoUrl) payload.photo_url = photoUrl;
 
-    const res = await fetch(url, {
-      method,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-
-    if (res.ok) {
-      showToast(editId ? 'Contato atualizado com sucesso.' : 'Contato cadastrado com sucesso.');
-      closeModal('modalNewContact');
-      document.getElementById('formNewContact').reset();
-      state.selectedContactPhotoBase64 = null;
-      state.selectedContactPhotoName = '';
-      await loadContacts();
-      await loadOrders();
-      await loadDashboard();
-      await loadModels();
-    } else {
-      const err = await res.json();
-      showToast(err.error || 'Erro ao salvar contato.', 'error');
-    }
+    await saveContactPayload(editId, payload);
+    showToast(editId ? 'Contato atualizado com sucesso.' : 'Contato cadastrado com sucesso.');
+    closeModal('modalNewContact');
+    document.getElementById('formNewContact').reset();
+    state.selectedContactPhotoBase64 = null;
+    state.selectedContactPhotoName = '';
+    await Promise.all([loadContacts(), loadOrders(), loadDashboard(), loadModels()]);
   } catch (err) {
-    showToast('Erro de conexão.', 'error');
+    showToast(err.message || 'Erro de conexão.', 'error');
+  }
+}
+
+async function openContactProfileModal(contactId, silent = false) {
+  try {
+    const res = await fetch(`/api/contacts/${contactId}`);
+    if (!res.ok) {
+      if (!silent) showToast('Não foi possível abrir o perfil do contato.', 'error');
+      return;
+    }
+    const profile = await res.json();
+    renderContactProfile(profile);
+    if (!silent) openModal('modalContactProfile');
+  } catch (err) {
+    if (!silent) showToast('Erro ao carregar perfil do contato.', 'error');
+  }
+}
+
+function renderContactProfileOrderCard(ord) {
+  const paidAmt = Number(ord.paid_amount) || (ord.is_paid === 1 ? Number(ord.total_amount) : 0);
+  const totalAmt = Number(ord.total_amount) || 0;
+  const remAmt = ord.remaining_amount !== undefined ? Number(ord.remaining_amount) : Math.max(0, totalAmt - paidAmt);
+  const isFullPaid = ord.payment_status === 'paid' || (ord.is_paid === 1 && remAmt <= 0);
+  const isPartial = ord.payment_status === 'partial' || (!isFullPaid && paidAmt > 0);
+
+  const paymentBadge = isFullPaid
+    ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">${ICONS.check}<span>Quitado</span></span>`
+    : isPartial
+      ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-300">${ICONS.clock}<span>Parcial (${formatCurrency(paidAmt)})</span></span>`
+      : `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">${ICONS.clock}<span>Pendente</span></span>`;
+
+  const dispatchBadge = ord.is_dispatched === 1
+    ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-50 text-blue-700 border border-blue-200">${ICONS.truck}<span>Despachado</span></span>`
+    : `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200">${ICONS.box}<span>A Despachar</span></span>`;
+
+  const itemsList = (ord.items || []).map(it => {
+    const pairs = it.total_pairs || ((it.quantity || 1) * (it.pairs_per_grade || 12));
+    return `
+      <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[11px] border border-slate-200/70">
+        <strong class="font-semibold text-slate-900">${escapeHtml(it.model_name)}</strong>
+        <span class="text-slate-500">${escapeHtml(it.color)} · ${it.quantity} cx (${pairs}p)</span>
+      </span>
+    `;
+  }).join('');
+
+  return `
+    <div onclick="openOrderFromContactProfile(${ord.id})"
+      class="group p-3.5 rounded-xl bg-white border border-slate-200 hover:border-slate-900 hover:shadow-xs transition cursor-pointer space-y-2.5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-xs font-bold text-slate-900">Pedido #${ord.id}</span>
+          <span class="text-[11px] font-medium text-slate-600">Despacho: ${formatDate(ord.dispatch_friday)}</span>
+          ${ord.order_date ? `<span class="text-[11px] text-slate-400">· Lançado ${formatDate(ord.order_date)}</span>` : ''}
+        </div>
+        <div class="flex items-center gap-1.5">
+          ${dispatchBadge}
+          ${paymentBadge}
+        </div>
+      </div>
+
+      <div class="flex flex-wrap gap-1.5">
+        ${itemsList || '<span class="text-xs text-slate-400">Sem itens cadastrados</span>'}
+      </div>
+
+      ${ord.notes ? `<div class="text-[11px] text-slate-500 truncate">Obs: ${escapeHtml(ord.notes)}</div>` : ''}
+
+      <div class="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div class="flex flex-wrap items-center gap-3 tabular-nums">
+          <span class="text-slate-600 font-medium">${ord.total_boxes || 0} cx (${ord.total_pairs || 0} pares)</span>
+          <span class="text-slate-900 font-bold">Total: ${formatCurrency(totalAmt)}</span>
+          ${remAmt > 0 ? `<span class="text-rose-600 font-semibold">Restante: ${formatCurrency(remAmt)}</span>` : ''}
+        </div>
+        <span class="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 group-hover:text-slate-900 transition">
+          <span>Ver descrição</span>
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/></svg>
+        </span>
+      </div>
+    </div>
+  `;
+}
+
+function renderContactProfile(profile) {
+  const isClient = profile.type === 'cliente';
+  const defaultAvatar = isClient ? '/assets/client1.svg' : '/assets/supplier1.svg';
+  const avatarUrl = profile.photo_url || defaultAvatar;
+  const natMeta = getContactNationalityMeta(profile.nationality);
+
+  document.getElementById('profileContactId').value = profile.id;
+  document.getElementById('profileContactCurrentPhoto').value = profile.photo_url || '';
+  document.getElementById('profileContactAvatar').src = avatarUrl;
+  document.getElementById('profileContactFormAvatar').src = avatarUrl;
+  document.getElementById('profileContactTitle').textContent = profile.name || 'Perfil';
+  document.getElementById('profileContactPhoneSubtitle').textContent = `${profile.phone || 'Sem telefone'} · ${natMeta.label}`;
+
+  const typeBadge = document.getElementById('profileContactTypeBadge');
+  typeBadge.textContent = isClient ? 'Cliente' : 'Fornecedor';
+  typeBadge.className = `px-2 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wide shrink-0 ${isClient ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/70' : 'bg-blue-50 text-blue-700 border border-blue-200/70'}`;
+
+  const natBadge = document.getElementById('profileContactNationalityBadge');
+  natBadge.textContent = `${natMeta.code} · ${natMeta.label}`;
+  natBadge.className = `px-2 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wide shrink-0 border ${natMeta.badgeClass}`;
+
+  const waBtn = document.getElementById('profileContactWaBtn');
+  if (profile.phone) {
+    waBtn.href = getWhatsAppUrl(profile.phone);
+    waBtn.classList.remove('hidden');
+  } else {
+    waBtn.classList.add('hidden');
+  }
+
+  document.getElementById('profileContactName').value = profile.name || '';
+  document.getElementById('profileContactType').value = profile.type || 'cliente';
+  document.getElementById('profileContactNationality').value = profile.nationality || 'brasil';
+  document.getElementById('profileContactPhone').value = profile.phone || '';
+  document.getElementById('profileContactNotes').value = profile.notes || '';
+  document.getElementById('profileContactPhotoInput').value = '';
+  state.selectedProfileContactPhotoBase64 = null;
+  state.selectedProfileContactPhotoName = '';
+
+  const statsGrid = document.getElementById('profileContactStatsGrid');
+  const historyTitle = document.getElementById('profileContactHistoryTitle');
+  const historyHint = document.getElementById('profileContactHistoryHint');
+  const historyCount = document.getElementById('profileContactHistoryCount');
+  const historyList = document.getElementById('profileContactHistoryList');
+
+  if (isClient) {
+    const orders = profile.orders || [];
+    const totalDebt = Number(profile.total_debt) || 0;
+    statsGrid.innerHTML = `
+      <div class="p-3 rounded-xl bg-white border border-slate-200">
+        <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Total Comprado</div>
+        <div class="text-sm font-bold text-slate-900 tabular-nums mt-0.5">${formatCurrency(profile.total_spent || 0)}</div>
+      </div>
+      <div class="p-3 rounded-xl bg-white border ${totalDebt > 0 ? 'border-rose-200 bg-rose-50/30' : 'border-emerald-200 bg-emerald-50/30'}">
+        <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Saldo Pendente</div>
+        <div class="text-sm font-bold tabular-nums mt-0.5 ${totalDebt > 0 ? 'text-rose-600' : 'text-emerald-600'}">
+          ${totalDebt > 0 ? formatCurrency(totalDebt) : 'Em dia'}
+        </div>
+      </div>
+      <div class="p-3 rounded-xl bg-white border border-slate-200">
+        <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Pedidos</div>
+        <div class="text-sm font-bold text-slate-900 tabular-nums mt-0.5">${profile.total_orders || 0}</div>
+      </div>
+      <div class="p-3 rounded-xl bg-white border border-slate-200">
+        <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Volume Total</div>
+        <div class="text-sm font-bold text-slate-900 tabular-nums mt-0.5">${profile.total_boxes || 0} cx · ${profile.total_pairs || 0}p</div>
+      </div>
+    `;
+
+    historyTitle.textContent = 'Histórico de Pedidos';
+    historyHint.textContent = 'Clique em um pedido para abrir sua descrição completa.';
+    historyCount.textContent = `${orders.length} ${orders.length === 1 ? 'pedido' : 'pedidos'}`;
+
+    if (orders.length === 0) {
+      historyList.innerHTML = `
+        <div class="p-8 rounded-xl bg-slate-50 border border-dashed border-slate-300 text-center text-xs text-slate-500">
+          Este cliente ainda não possui pedidos registrados.
+        </div>
+      `;
+    } else {
+      historyList.innerHTML = orders.map(renderContactProfileOrderCard).join('');
+    }
+  } else {
+    const supplied = profile.supplied_models || [];
+    statsGrid.innerHTML = `
+      <div class="p-3 rounded-xl bg-white border border-slate-200">
+        <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Modelos Vinculados</div>
+        <div class="text-sm font-bold text-slate-900 tabular-nums mt-0.5">${supplied.length}</div>
+      </div>
+      <div class="p-3 rounded-xl bg-white border border-slate-200">
+        <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Nacionalidade</div>
+        <div class="text-sm font-bold text-slate-900 mt-0.5">${escapeHtml(natMeta.label)}</div>
+      </div>
+    `;
+
+    historyTitle.textContent = 'Modelos Fornecidos';
+    historyHint.textContent = 'Modelos vinculados a este fornecedor.';
+    historyCount.textContent = `${supplied.length} ${supplied.length === 1 ? 'modelo' : 'modelos'}`;
+
+    if (supplied.length === 0) {
+      historyList.innerHTML = `
+        <div class="p-8 rounded-xl bg-slate-50 border border-dashed border-slate-300 text-center text-xs text-slate-500">
+          Nenhum modelo vinculado a este fornecedor.
+        </div>
+      `;
+    } else {
+      historyList.innerHTML = supplied.map(m => `
+        <div class="p-3.5 rounded-xl bg-white border border-slate-200 flex items-center justify-between gap-3">
+          <div class="min-w-0">
+            <div class="text-xs font-bold text-slate-900 truncate">${escapeHtml(m.model_name)}</div>
+            <div class="text-[11px] text-slate-500 mt-0.5">${escapeHtml(m.model_brand || 'Sem marca')}${m.notes ? ` · ${escapeHtml(m.notes)}` : ''}</div>
+          </div>
+          <span class="text-xs font-bold text-slate-900 tabular-nums shrink-0">${formatCurrency(m.cost_price || 0)}/par</span>
+        </div>
+      `).join('');
+    }
+  }
+}
+
+async function handleSaveContactProfile(e) {
+  e.preventDefault();
+  const contactId = document.getElementById('profileContactId').value;
+  if (!contactId) return;
+
+  const type = document.getElementById('profileContactType').value;
+  const name = document.getElementById('profileContactName').value.trim();
+  const phone = document.getElementById('profileContactPhone').value.trim();
+  const nationality = document.getElementById('profileContactNationality').value || 'brasil';
+  const notes = document.getElementById('profileContactNotes').value.trim();
+  let photoUrl = document.getElementById('profileContactCurrentPhoto').value;
+
+  try {
+    photoUrl = await uploadContactAvatarIfNeeded(
+      state.selectedProfileContactPhotoBase64,
+      state.selectedProfileContactPhotoName,
+      photoUrl
+    );
+
+    const payload = { type, name, phone, nationality, notes };
+    if (photoUrl) payload.photo_url = photoUrl;
+
+    await saveContactPayload(contactId, payload);
+    showToast('Perfil atualizado com sucesso.');
+    state.selectedProfileContactPhotoBase64 = null;
+    state.selectedProfileContactPhotoName = '';
+
+    await Promise.all([
+      loadContacts(),
+      loadOrders(),
+      loadDashboard(),
+      loadModels(),
+      openContactProfileModal(contactId, true)
+    ]);
+  } catch (err) {
+    showToast(err.message || 'Erro ao salvar perfil.', 'error');
   }
 }
 
@@ -5881,6 +6636,13 @@ document.addEventListener('click', (e) => {
     const clickedCombobox = e.target.closest ? e.target.closest('.item-model-combobox') : null;
     if (!clickedCombobox && !modelDrop.contains(e.target)) {
       closeOrderItemModelDropdown();
+    }
+  }
+  const colorDrop = document.getElementById('orderItemColorDropdownList');
+  if (colorDrop && !colorDrop.classList.contains('hidden')) {
+    const clickedColorCombobox = e.target.closest ? e.target.closest('.item-color-combobox') : null;
+    if (!clickedColorCombobox && !colorDrop.contains(e.target)) {
+      closeOrderItemColorDropdown();
     }
   }
 });

@@ -406,6 +406,47 @@ const server = http.createServer(async (req, res) => {
     }
 
     // 2. Contacts (Clientes & Fornecedores)
+    const normalizeNationality = (val) => {
+      const clean = String(val || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+      if (!clean) return 'brasil';
+      if (['brasil', 'brasileiro', 'brasileira', 'br'].includes(clean)) return 'brasil';
+      if (['argentina', 'argentino', 'ar'].includes(clean)) return 'argentina';
+      if (['paraguai', 'paraguaio', 'paraguaia', 'py'].includes(clean)) return 'paraguai';
+      if (['uruguai', 'uruguaio', 'uruguaia', 'uy'].includes(clean)) return 'uruguai';
+      if (clean === 'outro' || clean === 'outros') return 'outro';
+      return clean;
+    };
+
+    const enrichOrderDetails = (ord, includePayments = false) => {
+      const items = db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(ord.id);
+      const enrichedItems = items.map(it => {
+        const pairsPerGrade = it.pairs_per_grade || 12;
+        const totalPairs = it.total_pairs || ((it.quantity || 1) * pairsPerGrade);
+        const cost = it.cost_price || 0;
+        const totalCost = totalPairs * cost;
+        return {
+          ...it,
+          pairs_per_grade: pairsPerGrade,
+          total_pairs: totalPairs,
+          profit: (it.total_price || 0) - totalCost
+        };
+      });
+      const paySummary = getOrderPaymentSummary(ord.id);
+      const base = {
+        ...ord,
+        total_pairs: ord.total_pairs || enrichedItems.reduce((acc, i) => acc + (i.total_pairs || 0), 0),
+        paid_amount: paySummary ? paySummary.paid_amount : (ord.is_paid === 1 ? ord.total_amount : 0),
+        remaining_amount: paySummary ? paySummary.remaining_amount : (ord.is_paid === 1 ? 0 : ord.total_amount),
+        payment_status: paySummary ? paySummary.status : (ord.is_paid === 1 ? 'paid' : 'unpaid'),
+        payments_count: paySummary?.payments?.length || 0,
+        items: enrichedItems
+      };
+      if (includePayments) {
+        base.payments = paySummary?.payments || [];
+      }
+      return base;
+    };
+
     if (pathname === '/api/contacts' && method === 'GET') {
       const type = parsedUrl.query.type; // 'cliente' or 'fornecedor'
       let sql = 'SELECT * FROM contacts';
@@ -449,15 +490,16 @@ const server = http.createServer(async (req, res) => {
         return sendError(res, 400, 'Nome e Tipo são obrigatórios');
       }
       const stmt = db.prepare(`
-        INSERT INTO contacts (type, name, phone, photo_url, notes)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO contacts (type, name, phone, photo_url, notes, nationality)
+        VALUES (?, ?, ?, ?, ?, ?)
       `);
       const result = stmt.run(
         body.type,
         body.name.trim(),
         (body.phone || '').trim(),
         body.photo_url || (body.type === 'cliente' ? '/assets/client1.svg' : '/assets/supplier1.svg'),
-        body.notes || ''
+        body.notes || '',
+        normalizeNationality(body.nationality)
       );
       const newContact = db.prepare('SELECT * FROM contacts WHERE id = ?').get(result.lastInsertRowid);
       return sendJSON(res, 201, newContact);
@@ -470,8 +512,8 @@ const server = http.createServer(async (req, res) => {
       }
 
       const stmt = db.prepare(`
-        INSERT INTO contacts (type, name, phone, photo_url, notes)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO contacts (type, name, phone, photo_url, notes, nationality)
+        VALUES (?, ?, ?, ?, ?, ?)
       `);
 
       let importedCount = 0;
@@ -490,9 +532,10 @@ const server = http.createServer(async (req, res) => {
           const type = item.type === 'fornecedor' ? 'fornecedor' : 'cliente';
           const phone = String(item.phone || '').trim();
           const notes = String(item.notes || '').trim();
+          const nationality = normalizeNationality(item.nationality);
           const photoUrl = type === 'fornecedor' ? '/assets/supplier1.svg' : '/assets/client1.svg';
 
-          stmt.run(type, name, phone, photoUrl, notes);
+          stmt.run(type, name, phone, photoUrl, notes, nationality);
           importedCount++;
           if (type === 'fornecedor') suppliersCount++;
           else clientsCount++;
@@ -522,7 +565,57 @@ const server = http.createServer(async (req, res) => {
       if (method === 'GET') {
         const contact = db.prepare('SELECT * FROM contacts WHERE id = ?').get(contactId);
         if (!contact) return sendError(res, 404, 'Contato não encontrado');
-        return sendJSON(res, 200, contact);
+
+        if (contact.type === 'cliente') {
+          const rawOrders = db.prepare(`
+            SELECT *
+            FROM orders
+            WHERE customer_id = ?
+            ORDER BY dispatch_friday DESC, id DESC
+          `).all(contactId);
+
+          const orders = rawOrders.map(ord => enrichOrderDetails(ord, false));
+          const summary = orders.reduce((acc, ord) => {
+            acc.total_orders += 1;
+            acc.total_boxes += Number(ord.total_boxes) || 0;
+            acc.total_pairs += Number(ord.total_pairs) || 0;
+            acc.total_spent += Number(ord.total_amount) || 0;
+            acc.total_paid += Number(ord.paid_amount) || 0;
+            acc.total_debt += Number(ord.remaining_amount) || 0;
+            return acc;
+          }, {
+            total_orders: 0,
+            total_boxes: 0,
+            total_pairs: 0,
+            total_spent: 0,
+            total_paid: 0,
+            total_debt: 0
+          });
+
+          return sendJSON(res, 200, {
+            ...contact,
+            nationality: normalizeNationality(contact.nationality),
+            ...summary,
+            last_order_date: orders[0] ? (orders[0].order_date || orders[0].dispatch_friday) : null,
+            orders
+          });
+        } else {
+          const suppliedModels = db.prepare(`
+            SELECT ms.*, m.name AS model_name, m.brand AS model_brand, m.category AS model_category
+            FROM model_suppliers ms
+            JOIN models m ON ms.model_id = m.id
+            WHERE ms.supplier_id = ?
+            ORDER BY m.name ASC
+          `).all(contactId);
+
+          return sendJSON(res, 200, {
+            ...contact,
+            nationality: normalizeNationality(contact.nationality),
+            supplied_models_count: suppliedModels.length,
+            supplied_models: suppliedModels,
+            orders: []
+          });
+        }
       }
       if (method === 'PUT') {
         const body = await parseBody(req);
@@ -535,9 +628,10 @@ const server = http.createServer(async (req, res) => {
         }
         const newType = (body.type === 'cliente' || body.type === 'fornecedor') ? body.type : existing.type;
         const newPhoto = body.photo_url !== undefined && body.photo_url !== '' ? body.photo_url : existing.photo_url;
+        const newNationality = body.nationality !== undefined ? normalizeNationality(body.nationality) : normalizeNationality(existing.nationality);
         db.prepare(`
           UPDATE contacts
-          SET type = ?, name = ?, phone = ?, photo_url = ?, notes = ?
+          SET type = ?, name = ?, phone = ?, photo_url = ?, notes = ?, nationality = ?
           WHERE id = ?
         `).run(
           newType,
@@ -545,6 +639,7 @@ const server = http.createServer(async (req, res) => {
           (body.phone || '').trim(),
           newPhoto,
           (body.notes || '').trim(),
+          newNationality,
           contactId
         );
         const updated = db.prepare('SELECT * FROM contacts WHERE id = ?').get(contactId);
@@ -562,8 +657,16 @@ const server = http.createServer(async (req, res) => {
     }
 
     // 3. Shoe Models & Catalog
+    const normalizeModelCategory = (val) => {
+      const clean = String(val || '').trim().toLowerCase();
+      return ['chinelo', 'infantil_bebe', 'adulto'].includes(clean) ? clean : '';
+    };
+
     if (pathname === '/api/models' && method === 'GET') {
-      const models = db.prepare('SELECT * FROM models ORDER BY name ASC').all();
+      const catFilter = normalizeModelCategory(parsedUrl.query.category);
+      const models = catFilter
+        ? db.prepare('SELECT * FROM models WHERE category = ? ORDER BY name ASC').all(catFilter)
+        : db.prepare('SELECT * FROM models ORDER BY name ASC').all();
 
       const enriched = models.map(m => {
         // Linked suppliers
@@ -621,10 +724,11 @@ const server = http.createServer(async (req, res) => {
       const isSpecialGrade = Number(body.is_special_grade) ? 1 : 0;
       const specialNotes = (body.special_grade_notes || '').trim();
       const pairsPerGrade = Math.max(1, Number(body.pairs_per_grade) || 12);
+      const category = normalizeModelCategory(body.category);
 
       const stmt = db.prepare(`
-        INSERT INTO models (name, brand, last_purchase_price, last_price_updated_at, description, is_special_grade, special_grade_notes, pairs_per_grade)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO models (name, brand, last_purchase_price, last_price_updated_at, description, is_special_grade, special_grade_notes, pairs_per_grade, category)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
 
       const resInsert = stmt.run(
@@ -635,7 +739,8 @@ const server = http.createServer(async (req, res) => {
         body.description || '',
         isSpecialGrade,
         specialNotes,
-        pairsPerGrade
+        pairsPerGrade,
+        category
       );
       const modelId = resInsert.lastInsertRowid;
 
@@ -702,10 +807,14 @@ const server = http.createServer(async (req, res) => {
         const isSpecialGrade = Number(body.is_special_grade) ? 1 : 0;
         const specialNotes = (body.special_grade_notes || '').trim();
         const pairsPerGrade = Math.max(1, Number(body.pairs_per_grade) || 12);
+        const currentRow = db.prepare('SELECT category FROM models WHERE id = ?').get(modelId);
+        const category = body.category !== undefined
+          ? normalizeModelCategory(body.category)
+          : (currentRow ? (currentRow.category || '') : '');
 
         db.prepare(`
           UPDATE models
-          SET name = ?, brand = ?, description = ?, is_special_grade = ?, special_grade_notes = ?, pairs_per_grade = ?
+          SET name = ?, brand = ?, description = ?, is_special_grade = ?, special_grade_notes = ?, pairs_per_grade = ?, category = ?
           WHERE id = ?
         `).run(
           body.name.trim(),
@@ -714,6 +823,7 @@ const server = http.createServer(async (req, res) => {
           isSpecialGrade,
           specialNotes,
           pairsPerGrade,
+          category,
           modelId
         );
         const updated = db.prepare('SELECT * FROM models WHERE id = ?').get(modelId);
@@ -723,6 +833,18 @@ const server = http.createServer(async (req, res) => {
         db.prepare('DELETE FROM models WHERE id = ?').run(modelId);
         return sendJSON(res, 200, { success: true });
       }
+    }
+
+    // Quick update model category
+    const modelCatMatch = pathname.match(/^\/api\/models\/(\d+)\/category$/);
+    if (modelCatMatch && method === 'PATCH') {
+      const modelId = Number(modelCatMatch[1]);
+      const body = await parseBody(req);
+      const category = normalizeModelCategory(body.category);
+      db.prepare('UPDATE models SET category = ? WHERE id = ?').run(category, modelId);
+      const updated = db.prepare('SELECT * FROM models WHERE id = ?').get(modelId);
+      if (!updated) return sendError(res, 404, 'Modelo não encontrado');
+      return sendJSON(res, 200, { id: modelId, category });
     }
 
     // Add color variation (with optional photo) to an existing model
@@ -941,32 +1063,7 @@ const server = http.createServer(async (req, res) => {
 
       sql += ' ORDER BY o.dispatch_friday DESC, o.id DESC';
       const orders = db.prepare(sql).all(...params);
-
-      const enriched = orders.map(ord => {
-        const items = db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(ord.id);
-        const enrichedItems = items.map(it => {
-          const pairsPerGrade = it.pairs_per_grade || 12;
-          const totalPairs = it.total_pairs || ((it.quantity || 1) * pairsPerGrade);
-          const cost = it.cost_price || 0;
-          const totalCost = totalPairs * cost;
-          return {
-            ...it,
-            pairs_per_grade: pairsPerGrade,
-            total_pairs: totalPairs,
-            profit: (it.total_price || 0) - totalCost
-          };
-        });
-        const paySummary = getOrderPaymentSummary(ord.id);
-        return {
-          ...ord,
-          total_pairs: ord.total_pairs || enrichedItems.reduce((acc, i) => acc + (i.total_pairs || 0), 0),
-          paid_amount: paySummary ? paySummary.paid_amount : (ord.is_paid === 1 ? ord.total_amount : 0),
-          remaining_amount: paySummary ? paySummary.remaining_amount : (ord.is_paid === 1 ? 0 : ord.total_amount),
-          payment_status: paySummary ? paySummary.status : (ord.is_paid === 1 ? 'paid' : 'unpaid'),
-          payments_count: paySummary?.payments?.length || 0,
-          items: enrichedItems
-        };
-      });
+      const enriched = orders.map(ord => enrichOrderDetails(ord, false));
 
       return sendJSON(res, 200, enriched);
     }
@@ -986,30 +1083,7 @@ const server = http.createServer(async (req, res) => {
         return sendError(res, 404, 'Pedido não encontrado');
       }
 
-      const items = db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(orderId);
-      const enrichedItems = items.map(it => {
-        const pairsPerGrade = it.pairs_per_grade || 12;
-        const totalPairs = it.total_pairs || ((it.quantity || 1) * pairsPerGrade);
-        const cost = it.cost_price || 0;
-        const totalCost = totalPairs * cost;
-        return {
-          ...it,
-          pairs_per_grade: pairsPerGrade,
-          total_pairs: totalPairs,
-          profit: (it.total_price || 0) - totalCost
-        };
-      });
-      const paySummary = getOrderPaymentSummary(orderId);
-      return sendJSON(res, 200, {
-        ...order,
-        total_pairs: order.total_pairs || enrichedItems.reduce((acc, i) => acc + (i.total_pairs || 0), 0),
-        paid_amount: paySummary ? paySummary.paid_amount : (order.is_paid === 1 ? order.total_amount : 0),
-        remaining_amount: paySummary ? paySummary.remaining_amount : (order.is_paid === 1 ? 0 : order.total_amount),
-        payment_status: paySummary ? paySummary.status : (order.is_paid === 1 ? 'paid' : 'unpaid'),
-        payments_count: paySummary?.payments?.length || 0,
-        payments: paySummary?.payments || [],
-        items: enrichedItems
-      });
+      return sendJSON(res, 200, enrichOrderDetails(order, true));
     }
 
     // Create Order (Supports past retro orders, dispatched status, and paid status)

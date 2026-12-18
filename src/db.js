@@ -38,6 +38,7 @@ function initDatabase() {
       phone TEXT,
       photo_url TEXT,
       notes TEXT,
+      nationality TEXT DEFAULT 'brasil',
       created_at TEXT DEFAULT (datetime('now', 'localtime'))
     );
 
@@ -51,6 +52,7 @@ function initDatabase() {
       is_special_grade INTEGER DEFAULT 0,
       special_grade_notes TEXT,
       pairs_per_grade INTEGER DEFAULT 12,
+      category TEXT DEFAULT '',
       created_at TEXT DEFAULT (datetime('now', 'localtime'))
     );
 
@@ -145,6 +147,14 @@ function initDatabase() {
 }
 
 function migrateSchema() {
+  // Ensure new columns exist in contacts
+  const contactsInfo = db.prepare("PRAGMA table_info(contacts)").all();
+  const contactCols = contactsInfo.map(c => c.name);
+  if (!contactCols.includes('nationality')) {
+    db.exec("ALTER TABLE contacts ADD COLUMN nationality TEXT DEFAULT 'brasil';");
+    db.exec("UPDATE contacts SET nationality = 'brasil' WHERE nationality IS NULL OR TRIM(nationality) = '';");
+  }
+
   // Ensure new columns exist in models
   const modelsInfo = db.prepare("PRAGMA table_info(models)").all();
   const modelCols = modelsInfo.map(c => c.name);
@@ -156,6 +166,9 @@ function migrateSchema() {
   }
   if (!modelCols.includes('pairs_per_grade')) {
     db.exec("ALTER TABLE models ADD COLUMN pairs_per_grade INTEGER DEFAULT 12;");
+  }
+  if (!modelCols.includes('category')) {
+    db.exec("ALTER TABLE models ADD COLUMN category TEXT DEFAULT '';");
   }
 
   // Ensure new columns exist in orders
@@ -340,13 +353,13 @@ function seedInitialData() {
 
     // Generic Models
     const insertModel = db.prepare(`
-      INSERT INTO models (name, brand, last_purchase_price, last_price_updated_at, description)
-      VALUES (?, ?, ?, ?, ?)
+      INSERT INTO models (name, brand, last_purchase_price, last_price_updated_at, description, category)
+      VALUES (?, ?, ?, ?, ?, ?)
     `);
 
-    const m1 = insertModel.run('Adidas Campus', 'Adidas', 180.00, nowDateTime, 'Modelo de exemplo - camurça com solado vulcanizado');
-    const m2 = insertModel.run('Air Force One', 'Nike', 210.00, nowDateTime, 'Modelo de exemplo - couro clássico');
-    const m3 = insertModel.run('Dunk Low Panda', 'Nike', 220.00, nowDateTime, 'Modelo de exemplo - preto e branco');
+    const m1 = insertModel.run('Adidas Campus', 'Adidas', 180.00, nowDateTime, 'Modelo de exemplo - camurça com solado vulcanizado', 'adulto');
+    const m2 = insertModel.run('Air Force One', 'Nike', 210.00, nowDateTime, 'Modelo de exemplo - couro clássico', 'adulto');
+    const m3 = insertModel.run('Dunk Low Panda', 'Nike', 220.00, nowDateTime, 'Modelo de exemplo - preto e branco', 'adulto');
 
     // Model Suppliers link
     const insertModelSup = db.prepare(`

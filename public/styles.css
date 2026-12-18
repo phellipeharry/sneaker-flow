@@ -145,6 +145,7 @@ textarea:focus-visible,
 
 #orderCustomerDropdownList,
 #orderItemModelDropdownList,
+#orderItemColorDropdownList,
 #linkSupplierDropdownList,
 #modelSupplierDropdownList {
   overscroll-behavior: contain;
