@@ -33,12 +33,14 @@ function initDatabase() {
 
     CREATE TABLE IF NOT EXISTS contacts (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
-      type TEXT NOT NULL CHECK(type IN ('cliente', 'fornecedor')),
+      type TEXT NOT NULL CHECK(type IN ('cliente', 'fornecedor', 'transportadora')),
       name TEXT NOT NULL,
       phone TEXT,
       photo_url TEXT,
       notes TEXT,
       nationality TEXT DEFAULT 'brasil',
+      freight_rate_pair REAL DEFAULT 0,
+      freight_rules TEXT DEFAULT '{}',
       created_at TEXT DEFAULT (datetime('now', 'localtime'))
     );
 
@@ -103,6 +105,7 @@ function initDatabase() {
       is_paid INTEGER DEFAULT 0,
       is_dispatched INTEGER DEFAULT 0,
       list_generated INTEGER DEFAULT 0,
+      label_generated INTEGER DEFAULT 0,
       total_cost REAL DEFAULT 0,
       total_profit REAL DEFAULT 0,
       discount REAL DEFAULT 0,
@@ -147,12 +150,78 @@ function initDatabase() {
 }
 
 function migrateSchema() {
+  // Rebuild contacts table if CHECK constraint doesn't yet include 'transportadora'
+  const contactsTableRow = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'contacts'").get();
+  if (contactsTableRow && contactsTableRow.sql && !contactsTableRow.sql.includes("'transportadora'")) {
+    const existingCols = db.prepare("PRAGMA table_info(contacts)").all().map(c => c.name);
+    const natExpr = existingCols.includes('nationality') ? "COALESCE(NULLIF(TRIM(nationality), ''), 'brasil')" : "'brasil'";
+    const rateExpr = existingCols.includes('freight_rate_pair') ? "COALESCE(freight_rate_pair, 0)" : "0";
+    const rulesExpr = existingCols.includes('freight_rules') ? "COALESCE(NULLIF(TRIM(freight_rules), ''), '{}')" : "'{}'";
+
+    db.exec('PRAGMA foreign_keys = OFF;');
+    db.exec('BEGIN');
+    try {
+      db.exec(`
+        CREATE TABLE contacts_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          type TEXT NOT NULL CHECK(type IN ('cliente', 'fornecedor', 'transportadora')),
+          name TEXT NOT NULL,
+          phone TEXT,
+          photo_url TEXT,
+          notes TEXT,
+          nationality TEXT DEFAULT 'brasil',
+          freight_rate_pair REAL DEFAULT 0,
+          freight_rules TEXT DEFAULT '{}',
+          created_at TEXT DEFAULT (datetime('now', 'localtime'))
+        );
+        INSERT INTO contacts_new (id, type, name, phone, photo_url, notes, nationality, freight_rate_pair, freight_rules, created_at)
+        SELECT id, type, name, phone, photo_url, notes, ${natExpr}, ${rateExpr}, ${rulesExpr}, created_at FROM contacts;
+        DROP TABLE contacts;
+        ALTER TABLE contacts_new RENAME TO contacts;
+      `);
+      db.exec('COMMIT');
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch (_) {}
+      db.exec('PRAGMA foreign_keys = ON;');
+      throw err;
+    }
+    db.exec('PRAGMA foreign_keys = ON;');
+  }
+
   // Ensure new columns exist in contacts
   const contactsInfo = db.prepare("PRAGMA table_info(contacts)").all();
   const contactCols = contactsInfo.map(c => c.name);
   if (!contactCols.includes('nationality')) {
     db.exec("ALTER TABLE contacts ADD COLUMN nationality TEXT DEFAULT 'brasil';");
     db.exec("UPDATE contacts SET nationality = 'brasil' WHERE nationality IS NULL OR TRIM(nationality) = '';");
+  }
+  if (!contactCols.includes('freight_rate_pair')) {
+    db.exec("ALTER TABLE contacts ADD COLUMN freight_rate_pair REAL DEFAULT 0;");
+  }
+  if (!contactCols.includes('freight_rules')) {
+    db.exec("ALTER TABLE contacts ADD COLUMN freight_rules TEXT DEFAULT '{}';");
+  }
+
+  // Seed 2 generic editable transporters once if none exist yet
+  const transportersSeeded = db.prepare("SELECT value FROM settings WHERE key = 'transporters_seeded_v1'").get();
+  if (!transportersSeeded || transportersSeeded.value !== '1') {
+    const existingTransporters = db.prepare("SELECT count(*) as count FROM contacts WHERE type = 'transportadora'").get();
+    if (!existingTransporters || existingTransporters.count === 0) {
+      const insertTransporter = db.prepare(`
+        INSERT INTO contacts (type, name, phone, photo_url, notes, nationality, freight_rate_pair, freight_rules)
+        VALUES ('transportadora', ?, '', '/assets/supplier1.svg', ?, 'brasil', 0, ?)
+      `);
+      const defaultRules = JSON.stringify({
+        destination: 'Barracão',
+        adulto: null,
+        infantil_bebe: null,
+        chinelo: null,
+        rule_notes: ''
+      });
+      insertTransporter.run('Transportadora 1', 'Transportadora genérica - edite o nome e valor por par no perfil', defaultRules);
+      insertTransporter.run('Transportadora 2', 'Transportadora genérica - edite o nome e valor por par no perfil', defaultRules);
+    }
+    db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('transporters_seeded_v1', '1')").run();
   }
 
   // Ensure new columns exist in models
@@ -179,6 +248,11 @@ function migrateSchema() {
   }
   if (!orderCols.includes('list_generated')) {
     db.exec("ALTER TABLE orders ADD COLUMN list_generated INTEGER DEFAULT 0;");
+  }
+  if (!orderCols.includes('label_generated')) {
+    db.exec("ALTER TABLE orders ADD COLUMN label_generated INTEGER DEFAULT 0;");
+    // Marca pedidos existentes como ja com etiqueta Zebra gerada
+    db.exec("UPDATE orders SET label_generated = 1;");
   }
   if (!orderCols.includes('total_pairs')) {
     db.exec("ALTER TABLE orders ADD COLUMN total_pairs INTEGER DEFAULT 0;");

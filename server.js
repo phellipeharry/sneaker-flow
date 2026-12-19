@@ -405,7 +405,43 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    // 2. Contacts (Clientes & Fornecedores)
+    // 2. Contacts (Clientes, Fornecedores & Transportadoras)
+    const normalizeContactType = (val) => {
+      const clean = String(val || '').trim().toLowerCase();
+      if (clean === 'fornecedor') return 'fornecedor';
+      if (clean === 'transportadora') return 'transportadora';
+      return 'cliente';
+    };
+
+    const parseRateField = (val) => {
+      if (val === undefined || val === null || val === '') return null;
+      const n = Number(val);
+      return (!isNaN(n) && n >= 0) ? n : null;
+    };
+
+    const normalizeFreightRules = (raw) => {
+      let obj = {};
+      if (typeof raw === 'string' && raw.trim()) {
+        try { obj = JSON.parse(raw); } catch (_) { obj = {}; }
+      } else if (raw && typeof raw === 'object') {
+        obj = raw;
+      }
+      return {
+        destination: String(obj.destination || 'Barracão').trim() || 'Barracão',
+        adulto: parseRateField(obj.adulto),
+        infantil_bebe: parseRateField(obj.infantil_bebe),
+        chinelo: parseRateField(obj.chinelo),
+        rule_notes: String(obj.rule_notes || '').trim()
+      };
+    };
+
+    const formatContactRow = (c) => ({
+      ...c,
+      nationality: normalizeNationality(c.nationality),
+      freight_rate_pair: Math.max(0, Number(c.freight_rate_pair) || 0),
+      freight_rules: normalizeFreightRules(c.freight_rules)
+    });
+
     const normalizeNationality = (val) => {
       const clean = String(val || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
       if (!clean) return 'brasil';
@@ -459,7 +495,8 @@ const server = http.createServer(async (req, res) => {
       const contacts = db.prepare(sql).all(...params);
 
       // Enrich contacts with financial/business metrics
-      const enriched = contacts.map(c => {
+      const enriched = contacts.map(raw => {
+        const c = formatContactRow(raw);
         if (c.type === 'cliente') {
           const stats = db.prepare(`
             SELECT 
@@ -470,7 +507,7 @@ const server = http.createServer(async (req, res) => {
             WHERE customer_id = ?
           `).get(c.id);
           return { ...c, ...stats };
-        } else {
+        } else if (c.type === 'fornecedor') {
           // Fornecedor: count models supplied
           const stats = db.prepare(`
             SELECT COUNT(*) AS supplied_models_count
@@ -478,6 +515,9 @@ const server = http.createServer(async (req, res) => {
             WHERE supplier_id = ?
           `).get(c.id);
           return { ...c, ...stats };
+        } else {
+          // Transportadora
+          return c;
         }
       });
 
@@ -489,20 +529,25 @@ const server = http.createServer(async (req, res) => {
       if (!body.name || !body.type) {
         return sendError(res, 400, 'Nome e Tipo são obrigatórios');
       }
+      const contactType = normalizeContactType(body.type);
+      const freightRatePair = Math.max(0, Number(body.freight_rate_pair) || 0);
+      const freightRulesJson = JSON.stringify(normalizeFreightRules(body.freight_rules));
       const stmt = db.prepare(`
-        INSERT INTO contacts (type, name, phone, photo_url, notes, nationality)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO contacts (type, name, phone, photo_url, notes, nationality, freight_rate_pair, freight_rules)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       `);
       const result = stmt.run(
-        body.type,
+        contactType,
         body.name.trim(),
         (body.phone || '').trim(),
-        body.photo_url || (body.type === 'cliente' ? '/assets/client1.svg' : '/assets/supplier1.svg'),
+        body.photo_url || (contactType === 'cliente' ? '/assets/client1.svg' : '/assets/supplier1.svg'),
         body.notes || '',
-        normalizeNationality(body.nationality)
+        normalizeNationality(body.nationality),
+        freightRatePair,
+        freightRulesJson
       );
       const newContact = db.prepare('SELECT * FROM contacts WHERE id = ?').get(result.lastInsertRowid);
-      return sendJSON(res, 201, newContact);
+      return sendJSON(res, 201, formatContactRow(newContact));
     }
 
     if (pathname === '/api/contacts/bulk' && method === 'POST') {
@@ -512,8 +557,8 @@ const server = http.createServer(async (req, res) => {
       }
 
       const stmt = db.prepare(`
-        INSERT INTO contacts (type, name, phone, photo_url, notes, nationality)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO contacts (type, name, phone, photo_url, notes, nationality, freight_rate_pair, freight_rules)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       `);
 
       let importedCount = 0;
@@ -529,13 +574,15 @@ const server = http.createServer(async (req, res) => {
             skippedCount++;
             continue;
           }
-          const type = item.type === 'fornecedor' ? 'fornecedor' : 'cliente';
+          const type = normalizeContactType(item.type);
           const phone = String(item.phone || '').trim();
           const notes = String(item.notes || '').trim();
           const nationality = normalizeNationality(item.nationality);
-          const photoUrl = type === 'fornecedor' ? '/assets/supplier1.svg' : '/assets/client1.svg';
+          const freightRatePair = Math.max(0, Number(item.freight_rate_pair) || 0);
+          const freightRulesJson = JSON.stringify(normalizeFreightRules(item.freight_rules));
+          const photoUrl = type === 'cliente' ? '/assets/client1.svg' : '/assets/supplier1.svg';
 
-          stmt.run(type, name, phone, photoUrl, notes, nationality);
+          stmt.run(type, name, phone, photoUrl, notes, nationality, freightRatePair, freightRulesJson);
           importedCount++;
           if (type === 'fornecedor') suppliersCount++;
           else clientsCount++;
@@ -563,8 +610,9 @@ const server = http.createServer(async (req, res) => {
     if (contactIdMatch) {
       const contactId = Number(contactIdMatch[1]);
       if (method === 'GET') {
-        const contact = db.prepare('SELECT * FROM contacts WHERE id = ?').get(contactId);
-        if (!contact) return sendError(res, 404, 'Contato não encontrado');
+        const rawContact = db.prepare('SELECT * FROM contacts WHERE id = ?').get(contactId);
+        if (!rawContact) return sendError(res, 404, 'Contato não encontrado');
+        const contact = formatContactRow(rawContact);
 
         if (contact.type === 'cliente') {
           const rawOrders = db.prepare(`
@@ -594,12 +642,11 @@ const server = http.createServer(async (req, res) => {
 
           return sendJSON(res, 200, {
             ...contact,
-            nationality: normalizeNationality(contact.nationality),
             ...summary,
             last_order_date: orders[0] ? (orders[0].order_date || orders[0].dispatch_friday) : null,
             orders
           });
-        } else {
+        } else if (contact.type === 'fornecedor') {
           const suppliedModels = db.prepare(`
             SELECT ms.*, m.name AS model_name, m.brand AS model_brand, m.category AS model_category
             FROM model_suppliers ms
@@ -610,9 +657,13 @@ const server = http.createServer(async (req, res) => {
 
           return sendJSON(res, 200, {
             ...contact,
-            nationality: normalizeNationality(contact.nationality),
             supplied_models_count: suppliedModels.length,
             supplied_models: suppliedModels,
+            orders: []
+          });
+        } else {
+          return sendJSON(res, 200, {
+            ...contact,
             orders: []
           });
         }
@@ -626,12 +677,19 @@ const server = http.createServer(async (req, res) => {
         if (!existing) {
           return sendError(res, 404, 'Contato não encontrado');
         }
-        const newType = (body.type === 'cliente' || body.type === 'fornecedor') ? body.type : existing.type;
+        const newType = (['cliente', 'fornecedor', 'transportadora'].includes(body.type)) ? body.type : existing.type;
         const newPhoto = body.photo_url !== undefined && body.photo_url !== '' ? body.photo_url : existing.photo_url;
         const newNationality = body.nationality !== undefined ? normalizeNationality(body.nationality) : normalizeNationality(existing.nationality);
+        const newFreightRate = body.freight_rate_pair !== undefined
+          ? Math.max(0, Number(body.freight_rate_pair) || 0)
+          : Math.max(0, Number(existing.freight_rate_pair) || 0);
+        const newFreightRules = body.freight_rules !== undefined
+          ? JSON.stringify(normalizeFreightRules(body.freight_rules))
+          : JSON.stringify(normalizeFreightRules(existing.freight_rules));
+
         db.prepare(`
           UPDATE contacts
-          SET type = ?, name = ?, phone = ?, photo_url = ?, notes = ?, nationality = ?
+          SET type = ?, name = ?, phone = ?, photo_url = ?, notes = ?, nationality = ?, freight_rate_pair = ?, freight_rules = ?
           WHERE id = ?
         `).run(
           newType,
@@ -640,10 +698,12 @@ const server = http.createServer(async (req, res) => {
           newPhoto,
           (body.notes || '').trim(),
           newNationality,
+          newFreightRate,
+          newFreightRules,
           contactId
         );
         const updated = db.prepare('SELECT * FROM contacts WHERE id = ?').get(contactId);
-        return sendJSON(res, 200, updated);
+        return sendJSON(res, 200, formatContactRow(updated));
       }
       if (method === 'DELETE') {
         // Check if has orders
@@ -1026,6 +1086,7 @@ const server = http.createServer(async (req, res) => {
       const isPaid = parsedUrl.query.is_paid;
       const isDispatched = parsedUrl.query.is_dispatched;
       const listGenerated = parsedUrl.query.list_generated;
+      const labelGenerated = parsedUrl.query.label_generated;
       const customerId = parsedUrl.query.customer_id;
 
       let sql = `
@@ -1055,6 +1116,10 @@ const server = http.createServer(async (req, res) => {
       if (listGenerated !== undefined && listGenerated !== '') {
         sql += ' AND COALESCE(o.list_generated, 0) = ?';
         params.push(Number(listGenerated));
+      }
+      if (labelGenerated !== undefined && labelGenerated !== '') {
+        sql += ' AND COALESCE(o.label_generated, 0) = ?';
+        params.push(Number(labelGenerated));
       }
       if (customerId) {
         sql += ' AND o.customer_id = ?';
@@ -1472,20 +1537,22 @@ const server = http.createServer(async (req, res) => {
       return sendJSON(res, 200, { success: true, is_dispatched: newStatus });
     }
 
-    // Update or Toggle List Generated Status
-    const listStatusMatch = pathname.match(/^\/api\/orders\/(\d+)\/list-status$/);
-    if (listStatusMatch && method === 'PATCH') {
-      const orderId = Number(listStatusMatch[1]);
-      const current = db.prepare('SELECT COALESCE(list_generated, 0) AS list_generated FROM orders WHERE id = ?').get(orderId);
+    // Update or Toggle List / Zebra Label Generated Status
+    const flagStatusMatch = pathname.match(/^\/api\/orders\/(\d+)\/(list-status|label-status)$/);
+    if (flagStatusMatch && method === 'PATCH') {
+      const orderId = Number(flagStatusMatch[1]);
+      const col = flagStatusMatch[2] === 'label-status' ? 'label_generated' : 'list_generated';
+      const current = db.prepare(`SELECT COALESCE(${col}, 0) AS val FROM orders WHERE id = ?`).get(orderId);
       if (!current) {
         return sendError(res, 404, 'Pedido não encontrado');
       }
       const body = await parseBody(req);
-      const newStatus = body.list_generated !== undefined
-        ? (Number(body.list_generated) ? 1 : 0)
-        : (current.list_generated === 1 ? 0 : 1);
-      db.prepare('UPDATE orders SET list_generated = ? WHERE id = ?').run(newStatus, orderId);
-      return sendJSON(res, 200, { success: true, id: orderId, list_generated: newStatus });
+      const explicitVal = body[col];
+      const newStatus = explicitVal !== undefined
+        ? (Number(explicitVal) ? 1 : 0)
+        : (current.val === 1 ? 0 : 1);
+      db.prepare(`UPDATE orders SET ${col} = ? WHERE id = ?`).run(newStatus, orderId);
+      return sendJSON(res, 200, { success: true, id: orderId, [col]: newStatus });
     }
 
     // Delete order
@@ -1721,10 +1788,50 @@ const server = http.createServer(async (req, res) => {
     }
 
     // ==========================================
-    // STATIC FILE SERVING
+    // STATIC FILE SERVING & ERROR PAGES (404 / 500)
     // ==========================================
-    if (method === 'GET') {
-      let relativePath = pathname === '/' ? 'index.html' : pathname;
+    const escapeHtmlServer = (str) => String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+    const renderErrorHtmlPage = (statusCode, title, message, detail = '') => `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>${statusCode} · SneakerFlow</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <style>
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f8fafc; color: #0f172a; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
+    .card { width: 100%; max-width: 440px; background: #fff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 32px; box-shadow: 0 10px 25px -10px rgba(15, 23, 42, 0.12); text-align: center; }
+    .badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 9999px; font-size: 12px; font-weight: 700; background: ${statusCode === 500 ? '#fff1f2' : '#f1f5f9'}; color: ${statusCode === 500 ? '#be123c' : '#0f172a'}; border: 1px solid ${statusCode === 500 ? '#fecdd3' : '#cbd5e1'}; }
+    h1 { font-size: 20px; margin: 14px 0 8px; font-weight: 700; color: #0f172a; }
+    p { font-size: 13px; color: #64748b; line-height: 1.6; margin: 0 0 20px; }
+    .detail { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #475569; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 10px; margin-bottom: 20px; word-break: break-all; }
+    a.btn { display: inline-block; padding: 10px 18px; border-radius: 8px; background: #0f172a; color: #fff; font-size: 13px; font-weight: 600; text-decoration: none; }
+    a.btn:hover { background: #1e293b; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <span class="badge">Erro ${statusCode} · SneakerFlow</span>
+    <h1>${escapeHtmlServer(title)}</h1>
+    <p>${escapeHtmlServer(message)}</p>
+    ${detail ? `<div class="detail">${escapeHtmlServer(detail)}</div>` : ''}
+    <a class="btn" href="/">Voltar para o SneakerFlow</a>
+  </div>
+</body>
+</html>`;
+
+    const isHtmlBrowserRequest = () => {
+      const accept = String(req.headers.accept || '');
+      return !pathname.startsWith('/api/') && accept.includes('text/html');
+    };
+
+    if (method === 'GET' && !pathname.startsWith('/api/')) {
+      let relativePath = (pathname === '/' || pathname === '/index.html') ? 'index.html' : pathname;
       if (relativePath.startsWith('/')) {
         relativePath = relativePath.slice(1);
       }
@@ -1744,12 +1851,16 @@ const server = http.createServer(async (req, res) => {
         return stream.pipe(res);
       }
 
-      // Default fallback to index.html for SPA
-      const indexPath = path.join(PUBLIC_DIR, 'index.html');
-      if (fs.existsSync(indexPath)) {
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        return fs.createReadStream(indexPath).pipe(res);
+      if (isHtmlBrowserRequest()) {
+        res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
+        return res.end(renderErrorHtmlPage(
+          404,
+          'Página não encontrada',
+          'O endereço acessado não existe neste sistema.',
+          pathname
+        ));
       }
+      return sendError(res, 404, 'Arquivo não encontrado');
     }
 
     // If nothing matched
@@ -1757,6 +1868,11 @@ const server = http.createServer(async (req, res) => {
 
   } catch (err) {
     console.error('Server Error:', err);
+    const accept = String(req.headers.accept || '');
+    if (!String(req.url || '').startsWith('/api/') && accept.includes('text/html')) {
+      res.writeHead(500, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8"><title>500 · SneakerFlow</title><style>body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#f8fafc;color:#0f172a;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px}.card{max-width:440px;width:100%;background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:32px;text-align:center}a{display:inline-block;margin-top:16px;padding:10px 18px;border-radius:8px;background:#0f172a;color:#fff;font-size:13px;font-weight:600;text-decoration:none}</style></head><body><div class="card"><h2>Erro interno (500)</h2><p style="font-size:13px;color:#64748b">Ocorreu uma falha inesperada no servidor.</p><a href="/">Voltar para o SneakerFlow</a></div></body></html>`);
+    }
     return sendError(res, 500, err.message || 'Erro interno do servidor');
   }
 });

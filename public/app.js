@@ -57,6 +57,8 @@ const state = {
 // --- INIT ---
 document.addEventListener('DOMContentLoaded', async () => {
   updateDashboardPrivacyButton();
+  initCustomTooltips();
+  document.title = TAB_TITLES['tab-dashboard'] || 'SneakerFlow';
   await loadSettings();
   await loadFridaysInfo();
   await loadContacts();
@@ -84,7 +86,85 @@ document.addEventListener('DOMContentLoaded', async () => {
 });
 
 // --- TABS NAVIGATION ---
+const TAB_TITLES = {
+  'tab-dashboard': 'Dashboard · SneakerFlow',
+  'tab-orders': 'Pedidos e Despachos · SneakerFlow',
+  'tab-models': 'Modelos e Fotos · SneakerFlow',
+  'tab-contacts': 'Clientes e Fornecedores · SneakerFlow',
+  'tab-generator': 'Gerador de Lista · SneakerFlow',
+  'tab-labels': 'Etiquetas Térmicas · SneakerFlow'
+};
+
+function initCustomTooltips() {
+  const tipEl = document.getElementById('sfFloatingTooltip');
+  if (!tipEl) return;
+
+  let activeTarget = null;
+  let showTimer = null;
+
+  const hideTooltip = () => {
+    clearTimeout(showTimer);
+    activeTarget = null;
+    tipEl.classList.add('hidden');
+  };
+
+  const positionTooltip = (target) => {
+    const text = target.getAttribute('data-tooltip');
+    if (!text) return;
+    tipEl.textContent = text;
+    tipEl.classList.remove('hidden');
+
+    const rect = target.getBoundingClientRect();
+    const tipRect = tipEl.getBoundingClientRect();
+    const margin = 8;
+
+    let left = rect.left + (rect.width / 2) - (tipRect.width / 2);
+    left = Math.max(margin, Math.min(left, window.innerWidth - tipRect.width - margin));
+
+    let top = rect.top - tipRect.height - 6;
+    if (top < margin) {
+      top = rect.bottom + 6;
+    }
+
+    tipEl.style.left = `${Math.round(left)}px`;
+    tipEl.style.top = `${Math.round(top)}px`;
+  };
+
+  document.addEventListener('mouseover', (e) => {
+    const target = e.target.closest ? e.target.closest('[data-tooltip]') : null;
+    if (!target) return;
+    if (activeTarget === target) return;
+    clearTimeout(showTimer);
+    activeTarget = target;
+    showTimer = setTimeout(() => {
+      if (activeTarget === target && document.body.contains(target)) {
+        positionTooltip(target);
+      }
+    }, 120);
+  });
+
+  document.addEventListener('mouseout', (e) => {
+    if (!activeTarget) return;
+    const rel = e.relatedTarget;
+    if (!rel || !activeTarget.contains(rel)) {
+      hideTooltip();
+    }
+  });
+
+  document.addEventListener('focusin', (e) => {
+    const target = e.target.closest ? e.target.closest('[data-tooltip]') : null;
+    if (!target) return;
+    activeTarget = target;
+    positionTooltip(target);
+  });
+
+  document.addEventListener('focusout', hideTooltip);
+  document.addEventListener('mousedown', hideTooltip);
+  window.addEventListener('scroll', hideTooltip, true);
+}
+
 function switchTab(tabId) {
+  document.title = TAB_TITLES[tabId] || 'SneakerFlow';
   document.querySelectorAll('.tab-btn').forEach(btn => {
     const isActive = btn.dataset.tab === tabId;
     btn.classList.toggle('active', isActive);
@@ -215,10 +295,172 @@ function showToast(message, type = 'success') {
 
 // --- MODALS (Accessible Focus Management) ---
 let lastFocusedBeforeModal = null;
+let confirmDialogResolver = null;
+
+function openConfirmModal({
+  title = 'Confirmar ação',
+  message = '',
+  confirmText = 'Confirmar',
+  cancelText = 'Cancelar',
+  danger = true
+} = {}) {
+  const modal = document.getElementById('modalConfirmDialog');
+  if (!modal) return Promise.resolve(false);
+
+  if (confirmDialogResolver) {
+    confirmDialogResolver(false);
+    confirmDialogResolver = null;
+  }
+
+  const titleEl = document.getElementById('confirmDialogTitle');
+  const msgEl = document.getElementById('confirmDialogMessage');
+  const okBtn = document.getElementById('btnConfirmDialogOk');
+  const cancelBtn = document.getElementById('btnConfirmDialogCancel');
+  const iconBox = document.getElementById('confirmDialogIconBox');
+
+  if (titleEl) titleEl.textContent = title;
+  if (msgEl) msgEl.textContent = message;
+  if (cancelBtn) cancelBtn.textContent = cancelText;
+  if (okBtn) {
+    okBtn.textContent = confirmText;
+    okBtn.className = danger
+      ? 'px-4 py-2 rounded-lg text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 transition'
+      : 'px-4 py-2 rounded-lg text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 transition';
+  }
+  if (iconBox) {
+    iconBox.className = danger
+      ? 'w-10 h-10 rounded-full bg-rose-50 text-rose-600 border border-rose-200 flex items-center justify-center shrink-0'
+      : 'w-10 h-10 rounded-full bg-amber-50 text-amber-600 border border-amber-200 flex items-center justify-center shrink-0';
+  }
+
+  return new Promise((resolve) => {
+    confirmDialogResolver = resolve;
+    const finish = (accepted) => {
+      const fn = confirmDialogResolver;
+      confirmDialogResolver = null;
+      closeModal('modalConfirmDialog');
+      if (fn) fn(accepted);
+    };
+
+    if (okBtn) okBtn.onclick = () => finish(true);
+    if (cancelBtn) cancelBtn.onclick = () => finish(false);
+    openModal('modalConfirmDialog');
+  });
+}
+
+function clearFormErrors(container) {
+  if (!container) return;
+  container.querySelectorAll('.sf-field-error').forEach(el => el.classList.remove('sf-field-error'));
+  container.querySelectorAll('.sf-error-msg').forEach(el => el.remove());
+}
+
+function getValidationErrorMessage(el) {
+  const v = el.validity;
+  if (!v || v.valid) return '';
+  if (v.valueMissing) return 'Campo obrigatório.';
+  if (v.rangeUnderflow) return `Informe um valor maior ou igual a ${el.min}.`;
+  if (v.rangeOverflow) return `Informe um valor menor ou igual a ${el.max}.`;
+  if (v.stepMismatch) return 'Informe um valor válido.';
+  if (v.typeMismatch) return 'Formato inválido.';
+  return el.validationMessage || 'Valor inválido.';
+}
+
+function markFieldError(el, message) {
+  if (!el) return;
+  el.classList.add('sf-field-error');
+
+  let anchor = el;
+  if (el.parentElement && el.parentElement.classList.contains('relative')) {
+    anchor = el.parentElement;
+  }
+
+  const next = anchor.nextElementSibling;
+  if (next && next.classList.contains('sf-error-msg')) {
+    next.textContent = message;
+  } else {
+    const p = document.createElement('p');
+    p.className = 'sf-error-msg';
+    p.textContent = message;
+    anchor.insertAdjacentElement('afterend', p);
+  }
+
+  const clearOnEdit = () => {
+    el.classList.remove('sf-field-error');
+    const sibling = anchor.nextElementSibling;
+    if (sibling && sibling.classList.contains('sf-error-msg')) {
+      sibling.remove();
+    }
+  };
+  el.addEventListener('input', clearOnEdit, { once: true });
+  el.addEventListener('change', clearOnEdit, { once: true });
+}
+
+function validateFormFields(form) {
+  if (!form) return true;
+  clearFormErrors(form);
+
+  let firstInvalidEl = null;
+  const fields = Array.from(form.querySelectorAll('input, select, textarea'));
+
+  for (const el of fields) {
+    if (el.disabled) continue;
+
+    if (el.type === 'hidden') {
+      const targetId = el.dataset.visibleTarget;
+      if (targetId && !String(el.value || '').trim()) {
+        const visibleTarget = document.getElementById(targetId);
+        if (visibleTarget && !visibleTarget.closest('.hidden')) {
+          markFieldError(visibleTarget, el.dataset.requiredMsg || 'Selecione uma opção.');
+          if (!firstInvalidEl) firstInvalidEl = visibleTarget;
+        }
+      }
+      continue;
+    }
+
+    if (el.closest('.hidden')) continue;
+
+    if (!el.checkValidity()) {
+      markFieldError(el, getValidationErrorMessage(el));
+      if (!firstInvalidEl) firstInvalidEl = el;
+    }
+  }
+
+  if (firstInvalidEl) {
+    firstInvalidEl.focus();
+    if (typeof firstInvalidEl.scrollIntoView === 'function') {
+      firstInvalidEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+    showToast('Revise os campos destacados em vermelho.', 'error');
+    return false;
+  }
+
+  return true;
+}
+
+async function withFormSubmitLock(form, asyncTask, loadingLabel = 'Salvando...') {
+  const btn = form ? form.querySelector('button[type="submit"]') : null;
+  if (btn && btn.disabled) return;
+  const origText = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = loadingLabel;
+    btn.classList.add('opacity-70', 'cursor-wait');
+  }
+  try {
+    return await asyncTask();
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = origText;
+      btn.classList.remove('opacity-70', 'cursor-wait');
+    }
+  }
+}
 
 function openModal(modalId) {
   const el = document.getElementById(modalId);
   if (el) {
+    clearFormErrors(el);
     lastFocusedBeforeModal = document.activeElement;
     el.classList.add('active');
     document.body.style.overflow = 'hidden';
@@ -245,6 +487,11 @@ function closeModal(modalId) {
   }
   if (el) {
     el.classList.remove('active');
+    if (modalId === 'modalConfirmDialog' && confirmDialogResolver) {
+      const fn = confirmDialogResolver;
+      confirmDialogResolver = null;
+      fn(false);
+    }
     if (!document.querySelector('.modal-overlay.active')) {
       document.body.style.overflow = '';
       if (lastFocusedBeforeModal && typeof lastFocusedBeforeModal.focus === 'function') {
@@ -268,6 +515,16 @@ window.addEventListener('click', (e) => {
 
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
+    const confirmModal = document.getElementById('modalConfirmDialog');
+    if (confirmModal && confirmModal.classList.contains('active')) {
+      closeModal('modalConfirmDialog');
+      return;
+    }
+    const lightbox = document.getElementById('modalImageLightbox');
+    if (lightbox && lightbox.classList.contains('active')) {
+      closeModal('modalImageLightbox');
+      return;
+    }
     document.querySelectorAll('.modal-overlay.active').forEach(m => closeModal(m.id));
   }
 });
@@ -295,31 +552,35 @@ async function loadSettings() {
 
 async function handleSaveSettings(e) {
   e.preventDefault();
+  const form = e.currentTarget || e.target;
+  if (!validateFormFields(form)) return;
   const key = document.getElementById('settingsPixKey').value.trim();
   const name = document.getElementById('settingsPixName').value.trim();
   const store = document.getElementById('settingsStoreName').value.trim();
 
-  try {
-    const res = await fetch('/api/settings', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pix_key: key, pix_name: name, store_name: store })
-    });
-    if (res.ok) {
-      state.settings.pix_key = key;
-      state.settings.pix_name = name;
-      state.settings.store_name = store;
-      const genKey = document.getElementById('genPixKey');
-      const genName = document.getElementById('genPixName');
-      if (genKey) genKey.value = key;
-      if (genName) genName.value = name;
-      showToast('Configurações salvas com sucesso.');
-      closeModal('modalSettings');
-      updateGeneratorPreview();
+  await withFormSubmitLock(form, async () => {
+    try {
+      const res = await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pix_key: key, pix_name: name, store_name: store })
+      });
+      if (res.ok) {
+        state.settings.pix_key = key;
+        state.settings.pix_name = name;
+        state.settings.store_name = store;
+        const genKey = document.getElementById('genPixKey');
+        const genName = document.getElementById('genPixName');
+        if (genKey) genKey.value = key;
+        if (genName) genName.value = name;
+        showToast('Configurações salvas com sucesso.');
+        closeModal('modalSettings');
+        updateGeneratorPreview();
+      }
+    } catch (err) {
+      showToast('Erro ao salvar configurações.', 'error');
     }
-  } catch (err) {
-    showToast('Erro ao salvar configurações.', 'error');
-  }
+  });
 }
 
 // ==========================================
@@ -394,11 +655,12 @@ async function handleRestoreDatabaseFile(event) {
     return;
   }
 
-  const confirmed = confirm(
-    `ATENÇÃO: Você selecionou o arquivo "${file.name}".\n\n` +
-    'Restaurar este backup substituirá permanentemente todos os pedidos, clientes e modelos atuais pelos dados do arquivo.\n\n' +
-    'Deseja realmente continuar com a restauração?'
-  );
+  const confirmed = await openConfirmModal({
+    title: 'Restaurar banco de dados',
+    message: `Você selecionou "${file.name}".\n\nRestaurar este backup substituirá permanentemente todos os pedidos, clientes e modelos atuais pelos dados do arquivo.\n\nDeseja continuar?`,
+    confirmText: 'Restaurar Backup',
+    danger: true
+  });
 
   if (!confirmed) {
     event.target.value = '';
@@ -486,6 +748,8 @@ function toggleDashboardPrivacy() {
   state.dashboardPrivacy = !state.dashboardPrivacy;
   localStorage.setItem('sneakerflow_dashboard_privacy', state.dashboardPrivacy ? '1' : '0');
   updateDashboardPrivacyButton();
+  initCustomTooltips();
+  document.title = TAB_TITLES['tab-dashboard'] || 'SneakerFlow';
   if (state.lastDashboardData) {
     renderDashboardData(state.lastDashboardData);
   }
@@ -627,7 +891,7 @@ function renderDebtors(debtors) {
             <div class="text-sm font-bold text-rose-600 mt-0.5 tabular-nums">${maskMoney(d.total_debt)}</div>
           </div>
         </div>
-        <a href="${waUrl}" target="_blank" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 transition shrink-0" title="Abrir WhatsApp com cobrança" aria-label="Abrir WhatsApp com cobrança">
+        <a href="${waUrl}" target="_blank" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 transition shrink-0" data-tooltip="Abrir WhatsApp com cobrança" aria-label="Abrir WhatsApp com cobrança">
           ${ICONS.chat}
           <span>Cobrar</span>
         </a>
@@ -793,7 +1057,7 @@ function renderRecentOrders(orders) {
         <div class="flex items-center gap-2">
           <span class="font-medium text-slate-900">${escapeHtml(o.customer_name)}</span>
           ${o.customer_phone ? `
-            <a href="${getWhatsAppUrl(o.customer_phone)}" target="_blank" class="text-emerald-600 hover:text-emerald-700" title="Abrir WhatsApp" aria-label="Abrir WhatsApp">${ICONS.chat}</a>
+            <a href="${getWhatsAppUrl(o.customer_phone)}" target="_blank" class="text-emerald-600 hover:text-emerald-700" data-tooltip="Abrir WhatsApp" aria-label="Abrir WhatsApp">${ICONS.chat}</a>
           ` : ''}
         </div>
       </td>
@@ -805,23 +1069,23 @@ function renderRecentOrders(orders) {
         </span>
       </td>
       <td class="py-3 px-4 whitespace-nowrap">
-        <button type="button" onclick="openOrderFromDashboard(${o.id})" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold transition cursor-pointer ${o.is_dispatched === 1 ? 'bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100' : 'bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100'}" title="Clique para abrir e gerenciar na aba de Pedidos" aria-label="Abrir pedido para atualizar despacho">
+        <button type="button" onclick="openOrderFromDashboard(${o.id})" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold transition cursor-pointer ${o.is_dispatched === 1 ? 'bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100' : 'bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100'}" data-tooltip="Clique para abrir e gerenciar na aba de Pedidos" aria-label="Abrir pedido para atualizar despacho">
           ${o.is_dispatched === 1 ? ICONS.truck : ICONS.box}
           <span>${o.is_dispatched === 1 ? 'Despachado' : 'A Despachar'}</span>
         </button>
       </td>
       <td class="py-3 px-4 whitespace-nowrap">
-        <button type="button" onclick="openOrderFromDashboard(${o.id})" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold transition cursor-pointer ${isFullPaid ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100' : isPartial ? 'bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100' : 'bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100'}" title="Clique para abrir e gerenciar na aba de Pedidos" aria-label="Abrir pedido para atualizar pagamento">
+        <button type="button" onclick="openOrderFromDashboard(${o.id})" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold transition cursor-pointer ${isFullPaid ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100' : isPartial ? 'bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100' : 'bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100'}" data-tooltip="Clique para abrir e gerenciar na aba de Pedidos" aria-label="Abrir pedido para atualizar pagamento">
           ${isFullPaid ? ICONS.check : ICONS.clock}
           <span>${isFullPaid ? 'Quitado' : isPartial ? `Parcial (${maskMoney(paidAmt)})` : 'Pendente'}</span>
         </button>
       </td>
       <td class="py-3 px-4 whitespace-nowrap text-right">
         <div class="inline-flex items-center gap-1.5">
-          <button onclick="openOrderFromDashboard(${o.id})" class="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition" title="Editar pedido" aria-label="Editar pedido">
+          <button onclick="openOrderFromDashboard(${o.id})" class="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition" data-tooltip="Editar pedido" aria-label="Editar pedido">
             ${ICONS.edit}
           </button>
-          <button onclick="copyOrderList(${o.id})" class="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition" title="Copiar lista" aria-label="Copiar lista">
+          <button onclick="copyOrderList(${o.id})" class="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition" data-tooltip="Copiar lista" aria-label="Copiar lista">
             ${ICONS.copy}
           </button>
         </div>
@@ -833,8 +1097,15 @@ function renderRecentOrders(orders) {
 
 function openOrderDetails(orderId) {
   closeModal('modalContactProfile');
+  closeModal('modalClientOrders');
   switchTab('tab-orders');
   editOrder(orderId);
+}
+
+function openModelFromSupplierModal(modelId) {
+  closeModal('modalSupplierModels');
+  switchTab('tab-models');
+  openModelProfile(modelId);
 }
 
 function openOrderFromDashboard(orderId) {
@@ -949,14 +1220,14 @@ function renderOrdersGroupedByFriday(orders) {
           <table class="w-full text-left border-collapse">
             <thead>
               <tr class="border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500 bg-white">
-                <th class="py-3 px-4">Cliente</th>
-                <th class="py-3 px-4">Itens Vendidos</th>
-                <th class="py-3 px-4">Caixas / Pares</th>
-                <th class="py-3 px-4">Total</th>
-                <th class="py-3 px-4">Lucro</th>
-                <th class="py-3 px-4">Despacho</th>
-                <th class="py-3 px-4">Pagamento</th>
-                <th class="py-3 px-4 text-right">Ações</th>
+                <th class="py-3 px-3">Cliente</th>
+                <th class="py-3 px-3">Itens Vendidos</th>
+                <th class="py-3 px-3">Caixas / Pares</th>
+                <th class="py-3 px-3">Total</th>
+                <th class="py-3 px-3">Lucro</th>
+                <th class="py-3 px-3">Despacho</th>
+                <th class="py-3 px-3">Pagamento</th>
+                <th class="py-3 px-3 text-right">Ações</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-slate-100 text-sm">
@@ -984,74 +1255,77 @@ function renderOrdersGroupedByFriday(orders) {
 
           return `
                   <tr class="hover:bg-slate-50/70 transition">
-                    <td class="py-3.5 px-4 whitespace-nowrap">
-                      <div class="flex items-center gap-3">
+                    <td class="py-3.5 px-3 whitespace-nowrap">
+                      <div class="flex items-center gap-2.5">
                         <img src="${escapeHtml(ord.customer_photo || '/assets/client1.svg')}" class="w-9 h-9 rounded-full object-cover border border-slate-200 bg-slate-100 shrink-0" alt="">
-                        <div>
-                          <div class="font-semibold text-slate-900 text-sm">${escapeHtml(ord.customer_name)}</div>
+                        <div class="min-w-0">
+                          <div class="font-semibold text-slate-900 text-sm truncate max-w-[180px]" data-tooltip="${escapeHtml(ord.customer_name)}">${escapeHtml(ord.customer_name)}</div>
                           <div class="text-xs text-slate-500 flex items-center gap-1.5 mt-0.5">
                             <span>${escapeHtml(ord.customer_phone || 'Sem telefone')}</span>
-                            ${ord.customer_phone ? `<a href="${waUrl}" target="_blank" class="text-emerald-600 hover:text-emerald-700" title="Abrir WhatsApp" aria-label="Abrir WhatsApp">${ICONS.chat}</a>` : ''}
+                            ${ord.customer_phone ? `<a href="${waUrl}" target="_blank" class="text-emerald-600 hover:text-emerald-700" data-tooltip="Abrir WhatsApp" aria-label="Abrir WhatsApp">${ICONS.chat}</a>` : ''}
                           </div>
                         </div>
                       </div>
                     </td>
-                    <td class="py-3.5 px-4 min-w-[300px]">
+                    <td class="py-3.5 px-3 min-w-[260px]">
                       <div class="${(ord.items && ord.items.length >= 4) ? 'grid grid-cols-1 xl:grid-cols-2 gap-1' : 'flex flex-col gap-1'}">
                         ${itemsSummary || '<span class="text-xs text-slate-500">Sem itens</span>'}
                       </div>
-                      ${ord.notes ? `<div class="text-xs text-slate-500 mt-1 truncate max-w-lg" title="${escapeHtml(ord.notes)}">Obs: ${escapeHtml(ord.notes)}</div>` : ''}
-                      <div class="mt-1.5 flex items-center gap-2">
-                        <button type="button" onclick="toggleOrderListStatus(${ord.id})" class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold transition cursor-pointer ${ord.list_generated === 1 ? 'bg-slate-100 text-slate-600 border border-slate-200 hover:bg-slate-200' : 'bg-indigo-50 text-indigo-700 border border-indigo-200/80 hover:bg-indigo-100'}" title="Clique para alternar se a lista já foi feita" aria-label="Clique para alternar se a lista já foi feita">
+                      ${ord.notes ? `<div class="text-xs text-slate-500 mt-1 truncate max-w-lg" data-tooltip="${escapeHtml(ord.notes)}">Obs: ${escapeHtml(ord.notes)}</div>` : ''}
+                      <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        <button type="button" onclick="toggleOrderListStatus(${ord.id})" class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold transition cursor-pointer ${ord.list_generated === 1 ? 'bg-slate-100 text-slate-600 border border-slate-200 hover:bg-slate-200' : 'bg-indigo-50 text-indigo-700 border border-indigo-200/80 hover:bg-indigo-100'}" data-tooltip="Clique para alternar se a lista já foi feita" aria-label="Clique para alternar se a lista já foi feita">
                           <span>${ord.list_generated === 1 ? 'Lista feita' : 'Lista pendente'}</span>
+                        </button>
+                        <button type="button" onclick="toggleOrderLabelStatus(${ord.id})" class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold transition cursor-pointer ${ord.label_generated === 1 ? 'bg-slate-100 text-slate-600 border border-slate-200 hover:bg-slate-200' : 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100'}" data-tooltip="Clique para alternar se a etiqueta Zebra já foi tirada" aria-label="Clique para alternar se a etiqueta Zebra já foi tirada">
+                          <span>${ord.label_generated === 1 ? 'Etiqueta feita' : 'Etiqueta pendente'}</span>
                         </button>
                         ${ord.payments_count ? `<span class="text-[10px] text-slate-400 font-medium">${ord.payments_count} depósitos</span>` : ''}
                       </div>
                     </td>
-                    <td class="py-3.5 px-4 whitespace-nowrap tabular-nums">
+                    <td class="py-3.5 px-3 whitespace-nowrap tabular-nums">
                       <div class="font-semibold text-slate-800">${ord.total_boxes} cx</div>
                       <div class="text-[11px] text-slate-500">${ord.total_pairs || (ord.total_boxes * 12)} pares</div>
                     </td>
-                    <td class="py-3.5 px-4 font-semibold text-slate-900 whitespace-nowrap tabular-nums">${formatCurrency(ord.total_amount)}</td>
-                    <td class="py-3.5 px-4 whitespace-nowrap">
+                    <td class="py-3.5 px-3 font-semibold text-slate-900 whitespace-nowrap tabular-nums">${formatCurrency(ord.total_amount)}</td>
+                    <td class="py-3.5 px-3 whitespace-nowrap">
                       <span class="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/70 tabular-nums">
                         +${formatCurrency(ord.total_profit)}
                       </span>
                     </td>
-                    <td class="py-3.5 px-4 whitespace-nowrap">
-                      <button type="button" onclick="toggleOrderDispatched(${ord.id})" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold transition cursor-pointer ${ord.is_dispatched === 1 ? 'bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100' : 'bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100'}" title="Alternar status do despacho" aria-label="Alternar status do despacho">
+                    <td class="py-3.5 px-3 whitespace-nowrap">
+                      <button type="button" onclick="toggleOrderDispatched(${ord.id})" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold transition cursor-pointer ${ord.is_dispatched === 1 ? 'bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100' : 'bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100'}" data-tooltip="Alternar status do despacho" aria-label="Alternar status do despacho">
                         ${ord.is_dispatched === 1 ? ICONS.truck : ICONS.box}
                         <span>${ord.is_dispatched === 1 ? 'Despachado' : 'A Despachar'}</span>
                       </button>
                     </td>
-                    <td class="py-3.5 px-4 whitespace-nowrap">
+                    <td class="py-3.5 px-3 whitespace-nowrap">
                       ${isFullPaid ? `
-                        <button type="button" onclick="openOrderPaymentsModal(${ord.id})" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition cursor-pointer" title="Ver depósitos / gerenciar pagamentos">
+                        <button type="button" onclick="openOrderPaymentsModal(${ord.id})" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition cursor-pointer" data-tooltip="Ver depósitos / gerenciar pagamentos">
                           ${ICONS.check}
                           <span>Quitado</span>
                         </button>
                       ` : isPartial ? `
-                        <button type="button" onclick="openOrderPaymentsModal(${ord.id})" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100 transition cursor-pointer" title="Ver depósitos / registrar pagamento parcial">
+                        <button type="button" onclick="openOrderPaymentsModal(${ord.id})" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100 transition cursor-pointer" data-tooltip="Ver depósitos / registrar pagamento parcial">
                           ${ICONS.clock}
                           <span>Parcial (${formatCurrency(paidAmt)})</span>
                         </button>
                       ` : `
-                        <button type="button" onclick="openOrderPaymentsModal(${ord.id})" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 transition cursor-pointer" title="Registrar depósito / quitar">
+                        <button type="button" onclick="openOrderPaymentsModal(${ord.id})" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 transition cursor-pointer" data-tooltip="Registrar depósito / quitar">
                           ${ICONS.clock}
                           <span>Pendente</span>
                         </button>
                       `}
                     </td>
-                    <td class="py-3.5 px-4 whitespace-nowrap text-right">
-                      <div class="inline-flex items-center gap-1">
-                        <button onclick="openOrderPaymentsModal(${ord.id})" class="p-1.5 rounded-lg text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 transition" title="Gerenciar pagamentos e depósitos" aria-label="Gerenciar pagamentos e depósitos">
+                    <td class="py-3.5 px-3 whitespace-nowrap text-right">
+                      <div class="inline-flex items-center gap-0.5">
+                        <button onclick="openOrderPaymentsModal(${ord.id})" class="p-1.5 rounded-lg text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 transition" data-tooltip="Gerenciar pagamentos e depósitos" aria-label="Gerenciar pagamentos e depósitos">
                           <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
                         </button>
-                        <button onclick="openLabelForOrder(${ord.id})" class="p-1.5 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition" title="Gerar etiqueta de envio" aria-label="Gerar etiqueta de envio">${ICONS.printer}</button>
-                        <button onclick="editOrder(${ord.id})" class="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition" title="Editar pedido" aria-label="Editar pedido">${ICONS.edit}</button>
-                        <button onclick="copyOrderList(${ord.id})" class="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition" title="Copiar lista" aria-label="Copiar lista">${ICONS.copy}</button>
-                        <button onclick="sendOrderWhatsApp(${ord.id})" class="p-1.5 rounded-lg text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 transition" title="Enviar lista no WhatsApp" aria-label="Enviar lista no WhatsApp">${ICONS.chat}</button>
-                        <button onclick="deleteOrder(${ord.id})" class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition" title="Excluir pedido" aria-label="Excluir pedido">${ICONS.trash}</button>
+                        <button onclick="openLabelForOrder(${ord.id})" class="p-1.5 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition" data-tooltip="Gerar etiqueta de envio" aria-label="Gerar etiqueta de envio">${ICONS.printer}</button>
+                        <button onclick="editOrder(${ord.id})" class="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition" data-tooltip="Editar pedido" aria-label="Editar pedido">${ICONS.edit}</button>
+                        <button onclick="copyOrderList(${ord.id})" class="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition" data-tooltip="Copiar lista" aria-label="Copiar lista">${ICONS.copy}</button>
+                        <button onclick="sendOrderWhatsApp(${ord.id})" class="p-1.5 rounded-lg text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 transition" data-tooltip="Enviar lista no WhatsApp" aria-label="Enviar lista no WhatsApp">${ICONS.chat}</button>
+                        <button onclick="deleteOrder(${ord.id})" class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition" data-tooltip="Excluir pedido" aria-label="Excluir pedido">${ICONS.trash}</button>
                       </div>
                     </td>
                   </tr>
@@ -1216,14 +1490,14 @@ function renderOrderPaymentsHistory(payments) {
         </div>
         <div class="flex items-center gap-2 shrink-0">
           ${hasReceipt ? `
-            <button type="button" onclick="zoomImage('${escapeHtml(pay.receipt_url)}')" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 transition" title="Ver foto do comprovante">
+            <button type="button" onclick="zoomImage('${escapeHtml(pay.receipt_url)}')" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 transition" data-tooltip="Ver foto do comprovante">
               <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
               <span>Comprovante</span>
             </button>
           ` : `
             <span class="text-[11px] text-slate-400 italic">Sem foto</span>
           `}
-          <button type="button" onclick="handleDeleteOrderPayment(${pay.id})" class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition" title="Excluir este depósito" aria-label="Excluir este depósito">
+          <button type="button" onclick="handleDeleteOrderPayment(${pay.id})" class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition" data-tooltip="Excluir este depósito" aria-label="Excluir este depósito">
             ${ICONS.trash}
           </button>
         </div>
@@ -1270,6 +1544,7 @@ function clearPaymentReceiptFile() {
 
 async function handleRegisterOrderPayment(event) {
   event.preventDefault();
+  if (!validateFormFields(event.currentTarget || event.target)) return;
   const orderId = document.getElementById('paymentOrderId').value;
   const amount = parseFloat(document.getElementById('paymentAmountInput').value);
   const paymentDate = document.getElementById('paymentDateInput').value;
@@ -1316,7 +1591,13 @@ async function handleRegisterOrderPayment(event) {
 }
 
 async function handleDeleteOrderPayment(paymentId) {
-  if (!confirm('Deseja realmente excluir este depósito?')) return;
+  const ok = await openConfirmModal({
+    title: 'Excluir depósito',
+    message: 'Deseja realmente excluir este depósito?',
+    confirmText: 'Excluir Depósito',
+    danger: true
+  });
+  if (!ok) return;
   const orderId = document.getElementById('paymentOrderId').value;
 
   try {
@@ -1375,51 +1656,84 @@ function sendOrderPaymentWhatsApp() {
   const text = encodeURIComponent(lines.join('\n'));
   const phone = (order.customer_phone || '').replace(/\D/g, '');
   if (!phone) {
-    alert('Cliente não possui telefone cadastrado.');
+    showToast('Cliente não possui telefone cadastrado.', 'error');
     return;
   }
   window.open(`https://wa.me/${phone}?text=${text}`, '_blank');
 }
 
-async function markOrderListGenerated(orderId, status = 1) {
-  if (!orderId) return false;
+async function patchOrderFlagStatus(orderId, endpoint, field, explicitValue) {
+  if (!orderId) return null;
   try {
-    const res = await fetch(`/api/orders/${orderId}/list-status`, {
+    const body = explicitValue !== undefined ? { [field]: explicitValue } : {};
+    const res = await fetch(`/api/orders/${orderId}/${endpoint}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ list_generated: status })
+      body: JSON.stringify(body)
     });
-    if (res.ok) {
-      await loadPendingListOrders();
-      await loadOrders();
-      return true;
-    }
+    if (res.ok) return await res.json();
   } catch (err) {
-    console.error('Erro ao atualizar status da lista:', err);
+    console.error(`Erro ao atualizar ${field}:`, err);
   }
-  return false;
+  return null;
+}
+
+async function markOrderListGenerated(orderId, status = 1) {
+  const data = await patchOrderFlagStatus(orderId, 'list-status', 'list_generated', status);
+  if (!data) return false;
+  await Promise.all([loadPendingListOrders(), loadOrders()]);
+  return true;
 }
 
 async function toggleOrderListStatus(orderId) {
-  try {
-    const res = await fetch(`/api/orders/${orderId}/list-status`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({})
-    });
-    if (res.ok) {
-      const data = await res.json();
-      showToast(data.list_generated === 1 ? 'Lista marcada como feita.' : 'Pedido devolvido para pendentes de lista.');
-      await loadPendingListOrders();
-      await loadOrders();
-    }
-  } catch (err) {
+  const data = await patchOrderFlagStatus(orderId, 'list-status', 'list_generated', undefined);
+  if (!data) {
     showToast('Erro ao alternar status da lista.', 'error');
+    return;
+  }
+  showToast(data.list_generated === 1 ? 'Lista marcada como feita.' : 'Pedido devolvido para pendentes de lista.');
+  await Promise.all([loadPendingListOrders(), loadOrders()]);
+}
+
+async function markOrderLabelGenerated(orderId, status = 1) {
+  const data = await patchOrderFlagStatus(orderId, 'label-status', 'label_generated', status);
+  if (!data) return false;
+  await Promise.all([loadOrdersForLabels(), loadOrders()]);
+  return true;
+}
+
+async function toggleOrderLabelStatus(orderId) {
+  const data = await patchOrderFlagStatus(orderId, 'label-status', 'label_generated', undefined);
+  if (!data) {
+    showToast('Erro ao alternar status da etiqueta.', 'error');
+    return;
+  }
+  showToast(data.label_generated === 1 ? 'Etiqueta Zebra marcada como tirada.' : 'Pedido devolvido para etiquetas pendentes.');
+  await Promise.all([loadOrdersForLabels(), loadOrders()]);
+}
+
+async function markCurrentLabelOrderDone() {
+  const sel = document.getElementById('labelOrderSelect');
+  const orderId = sel ? Number(sel.value) : 0;
+  if (!orderId) return;
+  const ok = await markOrderLabelGenerated(orderId, 1);
+  if (ok) {
+    if (sel) sel.value = '';
+    currentLabelOrderCustomerName = '';
+    currentLabelOrderCustomerId = null;
+    document.getElementById('labelOrderClientHint')?.classList.add('hidden');
+    showToast(`Etiqueta do Pedido #${orderId} marcada como tirada.`);
   }
 }
 
 async function deleteOrder(orderId) {
-  if (!confirm('Deseja realmente excluir este pedido?')) return;
+  const ok = await openConfirmModal({
+    title: 'Excluir pedido',
+    message: `Deseja realmente excluir o Pedido #${orderId}?`,
+    confirmText: 'Excluir Pedido',
+    danger: true
+  });
+  if (!ok) return;
   try {
     const res = await fetch(`/api/orders/${orderId}`, { method: 'DELETE' });
     if (res.ok) {
@@ -1935,7 +2249,7 @@ function addOrderItemRow(modelId = '', modelName = '', color = '', cut = 'baixa'
         <button type="button"
           class="item-model-clear ${hasSelection ? '' : 'hidden'} absolute right-1.5 top-1.5 text-slate-400 hover:text-slate-700 transition"
           onclick="clearOrderItemModel('${rowId}')"
-          title="Limpar modelo" aria-label="Limpar modelo">
+          data-tooltip="Limpar modelo" aria-label="Limpar modelo">
           <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
       </div>
@@ -1958,7 +2272,7 @@ function addOrderItemRow(modelId = '', modelName = '', color = '', cut = 'baixa'
         <button type="button"
           class="item-color-clear ${hasColorSelection ? '' : 'hidden'} absolute right-1.5 top-1.5 text-slate-400 hover:text-slate-700 transition"
           onclick="clearOrderItemColor('${rowId}')"
-          title="Limpar cor" aria-label="Limpar cor">
+          data-tooltip="Limpar cor" aria-label="Limpar cor">
           <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
       </div>
@@ -1979,7 +2293,7 @@ function addOrderItemRow(modelId = '', modelName = '', color = '', cut = 'baixa'
     <div>
       <label class="md:hidden block text-[10px] font-semibold uppercase text-slate-500 mb-1">Pares</label>
       <div class="flex items-center gap-1">
-        <input type="number" min="1" max="100" class="item-pairs-per-grade w-12 px-1.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs text-slate-900 tabular-nums focus:outline-none focus:border-slate-900" value="${pairsPerGrade}" oninput="recalcOrderTotals()" title="Pares por caixa (padrão 12)">
+        <input type="number" min="1" max="100" class="item-pairs-per-grade w-12 px-1.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs text-slate-900 tabular-nums focus:outline-none focus:border-slate-900" value="${pairsPerGrade}" oninput="recalcOrderTotals()" data-tooltip="Pares por caixa (padrão 12)">
         <span class="item-pairs-display text-[11px] font-semibold text-slate-600 whitespace-nowrap">(${qty * pairsPerGrade} p)</span>
       </div>
     </div>
@@ -1993,7 +2307,7 @@ function addOrderItemRow(modelId = '', modelName = '', color = '', cut = 'baixa'
     </div>
     <div class="flex items-center justify-between md:justify-end gap-1 pt-1.5 md:pt-0">
       <span class="item-row-profit md:hidden text-xs font-semibold text-emerald-600 tabular-nums">R$ 0,00</span>
-      <button type="button" onclick="document.getElementById('${rowId}').remove(); recalcOrderTotals();" class="p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition" title="Remover item" aria-label="Remover item">
+      <button type="button" onclick="document.getElementById('${rowId}').remove(); recalcOrderTotals();" class="p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition" data-tooltip="Remover item" aria-label="Remover item">
         ${ICONS.x}
       </button>
     </div>
@@ -2689,17 +3003,13 @@ async function editOrder(orderId) {
 
 async function handleSaveOrder(e) {
   e.preventDefault();
-  const editId = document.getElementById('orderEditId').value;
-  const customerId = document.getElementById('orderCustomerSelect').value;
-  if (!customerId) {
-    showToast('Selecione um cliente para o pedido.', 'error');
-    const input = document.getElementById('orderCustomerSearchInput');
-    if (input) {
-      input.focus();
-      openCustomerDropdown();
-    }
+  if (!validateFormFields(e.currentTarget || e.target)) {
+    const custId = document.getElementById('orderCustomerSelect')?.value;
+    if (!custId) openCustomerDropdown();
     return;
   }
+  const editId = document.getElementById('orderEditId').value;
+  const customerId = document.getElementById('orderCustomerSelect').value;
   const dispatchFriday = document.getElementById('orderDispatchFriday').value;
   const orderDate = document.getElementById('orderDate').value;
   const dispatchStatus = document.getElementById('orderDispatchStatus').value;
@@ -2779,37 +3089,41 @@ async function handleSaveOrder(e) {
     items
   };
 
-  try {
-    const url = editId ? `/api/orders/${editId}` : '/api/orders';
-    const method = editId ? 'PUT' : 'POST';
+  await withFormSubmitLock(document.getElementById('formNewOrder'), async () => {
+    try {
+      const url = editId ? `/api/orders/${editId}` : '/api/orders';
+      const method = editId ? 'PUT' : 'POST';
 
-    const res = await fetch(url, {
-      method,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
+      const res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
 
-    if (res.ok) {
-      showToast(editId ? 'Pedido atualizado com sucesso.' : 'Pedido salvo com sucesso.');
-      closeModal('modalNewOrder');
-      await loadOrders();
-      await loadPendingListOrders();
-      await loadDashboard();
-      await loadFridaysInfo();
-    } else {
-      const err = await res.json();
-      showToast(err.error || 'Erro ao salvar pedido.', 'error');
+      if (res.ok) {
+        showToast(editId ? 'Pedido atualizado com sucesso.' : 'Pedido salvo com sucesso.');
+        closeModal('modalNewOrder');
+        await loadOrders();
+        await loadPendingListOrders();
+        await loadDashboard();
+        await loadFridaysInfo();
+      } else {
+        const err = await res.json();
+        showToast(err.error || 'Erro ao salvar pedido.', 'error');
+      }
+    } catch (err) {
+      showToast('Erro de conexão ao salvar pedido.', 'error');
     }
-  } catch (err) {
-    showToast('Erro de conexão ao salvar pedido.', 'error');
-  }
+  });
 }
 
 async function handleClearSampleData() {
-  const confirmed = confirm(
-    'Deseja remover os pedidos e contatos fictícios de exemplo?\n\n' +
-    'O banco ficará limpo para receber exclusivamente seus registros reais.'
-  );
+  const confirmed = await openConfirmModal({
+    title: 'Remover dados de exemplo',
+    message: 'Deseja remover os pedidos e contatos fictícios de exemplo?\n\nO banco ficará limpo para receber exclusivamente seus registros reais.',
+    confirmText: 'Remover Exemplos',
+    danger: true
+  });
   if (!confirmed) return;
 
   try {
@@ -3035,8 +3349,8 @@ function renderModels(models) {
           </div>
           <div class="flex items-center gap-1.5 shrink-0">
             <span class="text-xs font-bold text-emerald-700 tabular-nums">${formatCurrency(s.cost_price)}</span>
-            ${s.supplier_phone ? `<a href="${waUrl}" target="_blank" class="p-1 rounded text-emerald-600 hover:bg-emerald-50" title="WhatsApp do fornecedor" aria-label="WhatsApp do fornecedor">${ICONS.chat}</a>` : ''}
-            <button onclick="unlinkSupplier(${m.id}, ${s.supplier_id})" class="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50" title="Desvincular" aria-label="Desvincular">${ICONS.x}</button>
+            ${s.supplier_phone ? `<a href="${waUrl}" target="_blank" class="p-1 rounded text-emerald-600 hover:bg-emerald-50" data-tooltip="WhatsApp do fornecedor" aria-label="WhatsApp do fornecedor">${ICONS.chat}</a>` : ''}
+            <button onclick="unlinkSupplier(${m.id}, ${s.supplier_id})" class="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50" data-tooltip="Desvincular" aria-label="Desvincular">${ICONS.x}</button>
           </div>
         </div>
       `;
@@ -3050,7 +3364,7 @@ function renderModels(models) {
           data-model-var="${m.id}"
           onclick="selectCardVariation(${m.id}, ${p.id})"
           class="inline-flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-lg border text-xs font-medium transition cursor-pointer ${isSelected ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200 hover:border-slate-400'}"
-          title="Ver foto da cor ${escapeHtml(p.color || 'Padrão')}" aria-label="Ver foto da cor ${escapeHtml(p.color || 'Padrão')}">
+          data-tooltip="Ver foto da cor ${escapeHtml(p.color || 'Padrão')}" aria-label="Ver foto da cor ${escapeHtml(p.color || 'Padrão')}">
           <img src="${escapeHtml(p.url)}" class="w-5 h-5 rounded object-cover border border-slate-200 bg-slate-50 shrink-0" alt="">
           <span class="truncate max-w-[110px]">${escapeHtml(p.color || 'Padrão')}</span>
         </button>
@@ -3068,7 +3382,7 @@ function renderModels(models) {
               <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">${escapeHtml(m.brand || 'Sem Marca')}</span>
               <select onchange="quickUpdateModelCategory(${m.id}, this.value)"
                 class="px-1.5 py-0.5 rounded text-[10px] font-semibold border cursor-pointer focus:outline-none ${MODEL_CATEGORIES[m.category]?.badgeClass || 'bg-white text-slate-500 border-slate-200 border-dashed'}"
-                title="Definir ou alterar categoria do calçado" aria-label="Categoria do modelo">
+                data-tooltip="Definir ou alterar categoria do calçado" aria-label="Categoria do modelo">
                 <option value="" ${!m.category ? 'selected' : ''}>+ Categoria</option>
                 <option value="chinelo" ${m.category === 'chinelo' ? 'selected' : ''}>Chinelo</option>
                 <option value="infantil_bebe" ${m.category === 'infantil_bebe' ? 'selected' : ''}>Infantil / Bebê</option>
@@ -3085,19 +3399,19 @@ function renderModels(models) {
             ` : ''}
           </div>
           <div class="flex items-center gap-1.5 shrink-0">
-            <button onclick="openModelProfile(${m.id})" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 transition" title="Abrir perfil e gerenciar variações de cor" aria-label="Abrir perfil e gerenciar variações de cor">
+            <button onclick="openModelProfile(${m.id})" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 transition" data-tooltip="Abrir perfil e gerenciar variações de cor" aria-label="Abrir perfil e gerenciar variações de cor">
               ${ICONS.edit}
               <span>Perfil</span>
             </button>
-            <button onclick="deleteModel(${m.id})" class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition" title="Excluir modelo" aria-label="Excluir modelo">
+            <button onclick="deleteModel(${m.id})" class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition" data-tooltip="Excluir modelo" aria-label="Excluir modelo">
               ${ICONS.trash}
             </button>
           </div>
         </div>
 
         <!-- Product Variation Showcase -->
-        <div class="relative bg-slate-50 border-b border-slate-100 h-44 flex items-center justify-center overflow-hidden cursor-pointer group" onclick="openModelProfile(${m.id})">
-          <img id="cardCover_${m.id}" src="${escapeHtml(coverUrl)}" alt="${escapeHtml(m.name)}" class="w-full h-full object-contain p-3 transition group-hover:scale-105">
+        <div class="relative bg-slate-50 border-b border-slate-100 h-64 sm:h-72 flex items-center justify-center overflow-hidden cursor-pointer group" onclick="openModelProfile(${m.id})">
+          <img id="cardCover_${m.id}" src="${escapeHtml(coverUrl)}" alt="${escapeHtml(m.name)}" class="w-full h-full object-contain ${coverUrl.includes('sneaker-default.svg') ? 'p-8' : 'p-1'} transition group-hover:scale-105">
           <span id="cardColor_${m.id}" class="absolute bottom-2.5 left-3 px-2.5 py-1 rounded-md bg-white/95 border border-slate-200 text-[11px] font-semibold text-slate-700 shadow-xs">
             ${escapeHtml(coverColor)}
           </span>
@@ -3406,7 +3720,7 @@ function renderNewModelVariations() {
         <input type="text" placeholder="Cor (ex: Preto / Vinho)" value="${escapeHtml(v.color)}" oninput="updateNewModelVariationField('${v.id}', 'color', this.value)" class="w-full px-2.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs focus:outline-none focus:border-slate-900">
       </div>
       <div class="sm:col-span-3">
-        <input type="number" step="0.01" min="0" placeholder="Custo R$ (Opcional)" value="${v.cost_price || ''}" oninput="updateNewModelVariationField('${v.id}', 'cost_price', this.value)" class="w-full px-2 py-1.5 rounded-md border border-slate-300 bg-white text-xs tabular-nums focus:outline-none focus:border-slate-900" title="Deixe vazio se for o mesmo custo padrão do calçado">
+        <input type="number" step="0.01" min="0" placeholder="Custo R$ (Opcional)" value="${v.cost_price || ''}" oninput="updateNewModelVariationField('${v.id}', 'cost_price', this.value)" class="w-full px-2 py-1.5 rounded-md border border-slate-300 bg-white text-xs tabular-nums focus:outline-none focus:border-slate-900" data-tooltip="Deixe vazio se for o mesmo custo padrão do calçado">
       </div>
       <div class="sm:col-span-3 flex items-center gap-2">
         <img src="${escapeHtml(v.preview)}" alt="" class="w-8 h-8 rounded-md object-cover border border-slate-200 bg-white shrink-0">
@@ -3416,7 +3730,7 @@ function renderNewModelVariations() {
         </label>
       </div>
       <div class="sm:col-span-1 text-right">
-        <button type="button" onclick="removeNewModelVariationRow('${v.id}')" class="p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition" title="Remover variação" aria-label="Remover variação">
+        <button type="button" onclick="removeNewModelVariationRow('${v.id}')" class="p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition" data-tooltip="Remover variação" aria-label="Remover variação">
           ${ICONS.x}
         </button>
       </div>
@@ -3426,6 +3740,7 @@ function renderNewModelVariations() {
 
 async function handleCreateModel(e) {
   e.preventDefault();
+  if (!validateFormFields(e.currentTarget || e.target)) return;
   const name = document.getElementById('modelName').value.trim();
   const brand = document.getElementById('modelBrand').value.trim();
   const category = document.getElementById('modelCategory')?.value || '';
@@ -3447,37 +3762,39 @@ async function handleCreateModel(e) {
       is_primary: idx === 0 ? 1 : 0
     }));
 
-  try {
-    const res = await fetch('/api/models', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name,
-        brand,
-        category,
-        last_purchase_price: Number(price) || 0,
-        supplier_id: supplierId ? Number(supplierId) : null,
-        description: desc,
-        is_special_grade: isSpecialGrade,
-        pairs_per_grade: pairsPerGrade,
-        special_grade_notes: specialGradeNotes,
-        variations
-      })
-    });
+  await withFormSubmitLock(document.getElementById('formNewModel'), async () => {
+    try {
+      const res = await fetch('/api/models', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name,
+          brand,
+          category,
+          last_purchase_price: Number(price) || 0,
+          supplier_id: supplierId ? Number(supplierId) : null,
+          description: desc,
+          is_special_grade: isSpecialGrade,
+          pairs_per_grade: pairsPerGrade,
+          special_grade_notes: specialGradeNotes,
+          variations
+        })
+      });
 
-    if (res.ok) {
-      showToast('Modelo cadastrado com sucesso.');
-      clearNewModelDraft();
-      resetNewModelFormFresh();
-      closeModal('modalNewModel');
-      await loadModels();
-    } else {
-      const err = await res.json();
-      showToast(err.error || 'Erro ao cadastrar modelo.', 'error');
+      if (res.ok) {
+        showToast('Modelo cadastrado com sucesso.');
+        clearNewModelDraft();
+        resetNewModelFormFresh();
+        closeModal('modalNewModel');
+        await loadModels();
+      } else {
+        const err = await res.json();
+        showToast(err.error || 'Erro ao cadastrar modelo.', 'error');
+      }
+    } catch (err) {
+      showToast('Erro de conexão.', 'error');
     }
-  } catch (err) {
-    showToast('Erro de conexão.', 'error');
-  }
+  });
 }
 
 // --- PRODUCT PROFILE MODAL (VARIATIONS & PHOTOS) ---
@@ -3591,7 +3908,7 @@ function renderModelProfile(model) {
           <div class="flex items-center gap-2.5 min-w-0">
             <div class="relative group shrink-0">
               <img src="${escapeHtml(p.url)}" onclick="selectProfileVariation(${model.id}, ${p.id})" class="w-10 h-10 rounded-lg object-cover border ${isDefaultImg ? 'border-amber-300 bg-amber-50' : 'border-slate-200 bg-slate-50'} cursor-pointer" alt="${escapeHtml(p.color || '')}">
-              <label class="absolute inset-0 bg-slate-900/60 opacity-0 group-hover:opacity-100 rounded-lg flex items-center justify-center cursor-pointer transition text-white" title="Trocar foto">
+              <label class="absolute inset-0 bg-slate-900/60 opacity-0 group-hover:opacity-100 rounded-lg flex items-center justify-center cursor-pointer transition text-white" data-tooltip="Trocar foto">
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"/><circle cx="12" cy="13" r="3"/></svg>
                 <input type="file" accept="image/*" class="hidden" onchange="handleVariationReplacePhoto(${p.id}, event, ${model.id})">
               </label>
@@ -3601,9 +3918,9 @@ function renderModelProfile(model) {
           </div>
           <div class="flex items-center gap-1.5 shrink-0">
             ${p.is_primary !== 1
-              ? `<button type="button" onclick="setVariationPrimary(${p.id})" class="px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-medium text-slate-600 transition" title="Definir como capa do produto">Definir Capa</button>`
+              ? `<button type="button" onclick="setVariationPrimary(${p.id})" class="px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-medium text-slate-600 transition" data-tooltip="Definir como capa do produto">Definir Capa</button>`
               : ''}
-            <button type="button" onclick="deleteVariationInProfile(${p.id})" class="p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition" title="Excluir variação" aria-label="Excluir variação">
+            <button type="button" onclick="deleteVariationInProfile(${p.id})" class="p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition" data-tooltip="Excluir variação" aria-label="Excluir variação">
               ${ICONS.trash}
             </button>
           </div>
@@ -3616,14 +3933,14 @@ function renderModelProfile(model) {
           </div>
           <div class="sm:col-span-4">
             <label class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 mb-1">Custo do Par (R$)</label>
-            <input type="number" step="0.01" min="0" id="varCost_${p.id}" value="${p.cost_price !== null && p.cost_price !== undefined ? p.cost_price : ''}" placeholder="Padrão (${formatCurrency(model.last_purchase_price)})" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs tabular-nums text-slate-900 focus:outline-none focus:border-slate-900" title="Deixe em branco para usar o custo padrão do calçado">
+            <input type="number" step="0.01" min="0" id="varCost_${p.id}" value="${p.cost_price !== null && p.cost_price !== undefined ? p.cost_price : ''}" placeholder="Padrão (${formatCurrency(model.last_purchase_price)})" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs tabular-nums text-slate-900 focus:outline-none focus:border-slate-900" data-tooltip="Deixe em branco para usar o custo padrão do calçado">
           </div>
           <div class="sm:col-span-3 flex items-center gap-1.5">
-            <label class="flex-1 text-center px-2 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition ${isDefaultImg ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600' : 'border-slate-300 bg-white hover:bg-slate-50 text-slate-700'}" title="Trocar foto desta cor">
+            <label class="flex-1 text-center px-2 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition ${isDefaultImg ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600' : 'border-slate-300 bg-white hover:bg-slate-50 text-slate-700'}" data-tooltip="Trocar foto desta cor">
               <span>${isDefaultImg ? '+ Foto' : 'Trocar foto'}</span>
               <input type="file" accept="image/*" class="hidden" onchange="handleVariationReplacePhoto(${p.id}, event, ${model.id})">
             </label>
-            <button type="button" onclick="saveVariationChanges(${p.id})" class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-[11px] font-semibold text-white transition" title="Salvar alteração desta cor e custo">
+            <button type="button" onclick="saveVariationChanges(${p.id})" class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-[11px] font-semibold text-white transition" data-tooltip="Salvar alteração desta cor e custo">
               Salvar
             </button>
           </div>
@@ -3645,11 +3962,15 @@ async function selectProfileVariation(modelId, variationId) {
 
 function zoomProfileShowcase() {
   const src = document.getElementById('profileShowcaseImg')?.src;
-  if (src) zoomImage(src);
+  const title = document.getElementById('profileModelTitle')?.textContent || 'Foto do Produto';
+  const subtitle = document.getElementById('profileActiveVarColor')?.textContent || '';
+  if (src) zoomImage(src, title, subtitle);
 }
 
 async function handleUpdateModelProfile(e) {
   e.preventDefault();
+  const form = e.currentTarget || e.target;
+  if (!validateFormFields(form)) return;
   const modelId = document.getElementById('profileModelId').value;
   const name = document.getElementById('profileEditName').value.trim();
   const brand = document.getElementById('profileEditBrand').value.trim();
@@ -3659,32 +3980,34 @@ async function handleUpdateModelProfile(e) {
   const pairsPerGrade = Math.max(1, Number(document.getElementById('profileEditPairsPerGrade')?.value) || 12);
   const specialGradeNotes = document.getElementById('profileEditSpecialNotes')?.value.trim() || '';
 
-  try {
-    const res = await fetch(`/api/models/${modelId}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name,
-        brand,
-        category,
-        description,
-        is_special_grade: isSpecialGrade,
-        pairs_per_grade: pairsPerGrade,
-        special_grade_notes: specialGradeNotes
-      })
-    });
-    if (res.ok) {
-      const updated = await res.json();
-      renderModelProfile(updated);
-      await loadModels();
-      showToast('Dados do produto atualizados.');
-    } else {
-      const err = await res.json();
-      showToast(err.error || 'Erro ao atualizar produto.', 'error');
+  await withFormSubmitLock(form, async () => {
+    try {
+      const res = await fetch(`/api/models/${modelId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name,
+          brand,
+          category,
+          description,
+          is_special_grade: isSpecialGrade,
+          pairs_per_grade: pairsPerGrade,
+          special_grade_notes: specialGradeNotes
+        })
+      });
+      if (res.ok) {
+        const updated = await res.json();
+        renderModelProfile(updated);
+        await loadModels();
+        showToast('Dados do produto atualizados.');
+      } else {
+        const err = await res.json();
+        showToast(err.error || 'Erro ao atualizar produto.', 'error');
+      }
+    } catch (err) {
+      showToast('Erro de conexão.', 'error');
     }
-  } catch (err) {
-    showToast('Erro de conexão.', 'error');
-  }
+  });
 }
 
 function handleProfileNewVarPhoto(event) {
@@ -3712,6 +4035,7 @@ function toggleProfileSpecialGradeOptions(checked) {
 
 async function handleAddModelVariation(e) {
   e.preventDefault();
+  if (!validateFormFields(e.currentTarget || e.target)) return;
   const modelId = document.getElementById('profileModelId').value;
   const color = document.getElementById('newVarColor').value.trim();
   const costRaw = document.getElementById('newVarCost')?.value.trim();
@@ -3722,39 +4046,41 @@ async function handleAddModelVariation(e) {
     return;
   }
 
-  try {
-    const res = await fetch(`/api/models/${modelId}/variations`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        color,
-        cost_price,
-        photo_data: profileNewVarPhotoBase64,
-        filename: profileNewVarPhotoName
-      })
-    });
-    if (res.ok) {
-      const created = await res.json();
-      profileNewVarPhotoBase64 = null;
-      profileNewVarPhotoName = '';
-      document.getElementById('formAddVariation').reset();
-      const prev = document.getElementById('newVarPhotoPreview');
-      if (prev) {
-        prev.src = '/assets/sneaker-default.svg';
-        prev.classList.add('hidden');
+  await withFormSubmitLock(document.getElementById('formAddVariation'), async () => {
+    try {
+      const res = await fetch(`/api/models/${modelId}/variations`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          color,
+          cost_price,
+          photo_data: profileNewVarPhotoBase64,
+          filename: profileNewVarPhotoName
+        })
+      });
+      if (res.ok) {
+        const created = await res.json();
+        profileNewVarPhotoBase64 = null;
+        profileNewVarPhotoName = '';
+        document.getElementById('formAddVariation').reset();
+        const prev = document.getElementById('newVarPhotoPreview');
+        if (prev) {
+          prev.src = '/assets/sneaker-default.svg';
+          prev.classList.add('hidden');
+        }
+        const lbl = document.getElementById('newVarPhotoLabel');
+        if (lbl) lbl.textContent = 'Escolher foto';
+        await loadModels();
+        await openModelProfile(modelId, created.id);
+        showToast('Variação de cor vinculada com sucesso.');
+      } else {
+        const err = await res.json();
+        showToast(err.error || 'Erro ao adicionar variação.', 'error');
       }
-      const lbl = document.getElementById('newVarPhotoLabel');
-      if (lbl) lbl.textContent = 'Escolher foto';
-      await loadModels();
-      await openModelProfile(modelId, created.id);
-      showToast('Variação de cor vinculada com sucesso.');
-    } else {
-      const err = await res.json();
-      showToast(err.error || 'Erro ao adicionar variação.', 'error');
+    } catch (err) {
+      showToast('Erro ao vincular variação.', 'error');
     }
-  } catch (err) {
-    showToast('Erro ao vincular variação.', 'error');
-  }
+  }, 'Vinculando...');
 }
 
 async function saveVariationChanges(photoId) {
@@ -3834,7 +4160,13 @@ async function setVariationPrimary(photoId) {
 }
 
 async function deleteVariationInProfile(photoId) {
-  if (!confirm('Deseja remover esta variação de cor e sua foto?')) return;
+  const ok = await openConfirmModal({
+    title: 'Remover variação',
+    message: 'Deseja remover esta variação de cor e sua foto?',
+    confirmText: 'Remover Variação',
+    danger: true
+  });
+  if (!ok) return;
   try {
     const res = await fetch(`/api/photos/${photoId}`, { method: 'DELETE' });
     if (res.ok) {
@@ -3848,7 +4180,13 @@ async function deleteVariationInProfile(photoId) {
 }
 
 async function deleteModel(modelId) {
-  if (!confirm('Deseja excluir este modelo?')) return;
+  const ok = await openConfirmModal({
+    title: 'Excluir modelo',
+    message: 'Deseja excluir este modelo permanentemente?',
+    confirmText: 'Excluir Modelo',
+    danger: true
+  });
+  if (!ok) return;
   try {
     const res = await fetch(`/api/models/${modelId}`, { method: 'DELETE' });
     if (res.ok) {
@@ -3880,33 +4218,37 @@ function openUpdatePriceModal(modelId, modelName, currentPrice) {
 
 async function handleUpdatePrice(e) {
   e.preventDefault();
+  const form = e.currentTarget || e.target;
+  if (!validateFormFields(form)) return;
   const modelId = document.getElementById('updatePriceModelId').value;
   const newPrice = document.getElementById('updatePriceNewVal').value;
   const supplierId = document.getElementById('updatePriceSupplierSelect').value;
   const notes = document.getElementById('updatePriceNotes').value.trim();
 
-  try {
-    const res = await fetch(`/api/models/${modelId}/price`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        new_price: Number(newPrice),
-        supplier_id: supplierId ? Number(supplierId) : null,
-        notes
-      })
-    });
+  await withFormSubmitLock(form, async () => {
+    try {
+      const res = await fetch(`/api/models/${modelId}/price`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          new_price: Number(newPrice),
+          supplier_id: supplierId ? Number(supplierId) : null,
+          notes
+        })
+      });
 
-    if (res.ok) {
-      showToast('Preço de compra atualizado com sucesso.');
-      closeModal('modalUpdatePrice');
-      await loadModels();
-    } else {
-      const err = await res.json();
-      showToast(err.error || 'Erro ao atualizar preço.', 'error');
+      if (res.ok) {
+        showToast('Preço de compra atualizado com sucesso.');
+        closeModal('modalUpdatePrice');
+        await loadModels();
+      } else {
+        const err = await res.json();
+        showToast(err.error || 'Erro ao atualizar preço.', 'error');
+      }
+    } catch (err) {
+      showToast('Erro ao atualizar preço.', 'error');
     }
-  } catch (err) {
-    showToast('Erro ao atualizar preço.', 'error');
-  }
+  });
 }
 
 function openLinkSupplierModal(modelId, modelName = '') {
@@ -3927,34 +4269,47 @@ function openLinkSupplierModal(modelId, modelName = '') {
 
 async function handleLinkSupplier(e) {
   e.preventDefault();
+  if (!validateFormFields(e.currentTarget || e.target)) {
+    const supId = document.getElementById('linkSupplierSelect')?.value;
+    if (!supId) openLinkSupplierDropdown();
+    return;
+  }
   const modelId = document.getElementById('linkSupplierModelId').value;
   const supplierId = document.getElementById('linkSupplierSelect').value;
   const cost = document.getElementById('linkSupplierCost').value;
   const notes = document.getElementById('linkSupplierNotes').value.trim();
 
-  try {
-    const res = await fetch(`/api/models/${modelId}/suppliers`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        supplier_id: supplierId,
-        cost_price: Number(cost),
-        notes
-      })
-    });
+  await withFormSubmitLock(document.getElementById('formLinkSupplier'), async () => {
+    try {
+      const res = await fetch(`/api/models/${modelId}/suppliers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          supplier_id: supplierId,
+          cost_price: Number(cost),
+          notes
+        })
+      });
 
-    if (res.ok) {
-      showToast('Fornecedor vinculado ao modelo.');
-      closeModal('modalLinkSupplier');
-      await loadModels();
+      if (res.ok) {
+        showToast('Fornecedor vinculado ao modelo.');
+        closeModal('modalLinkSupplier');
+        await loadModels();
+      }
+    } catch (err) {
+      showToast('Erro ao vincular fornecedor.', 'error');
     }
-  } catch (err) {
-    showToast('Erro ao vincular fornecedor.', 'error');
-  }
+  }, 'Vinculando...');
 }
 
 async function unlinkSupplier(modelId, supplierId) {
-  if (!confirm('Desvincular este fornecedor do modelo?')) return;
+  const ok = await openConfirmModal({
+    title: 'Desvincular fornecedor',
+    message: 'Desvincular este fornecedor do modelo?',
+    confirmText: 'Desvincular',
+    danger: true
+  });
+  if (!ok) return;
   try {
     const res = await fetch(`/api/models/${modelId}/suppliers/${supplierId}`, { method: 'DELETE' });
     if (res.ok) {
@@ -4034,7 +4389,13 @@ async function submitPhotoUpload() {
 }
 
 async function deletePhoto(photoId) {
-  if (!confirm('Deseja excluir esta foto?')) return;
+  const ok = await openConfirmModal({
+    title: 'Excluir foto',
+    message: 'Deseja excluir esta foto?',
+    confirmText: 'Excluir Foto',
+    danger: true
+  });
+  if (!ok) return;
   try {
     const res = await fetch(`/api/photos/${photoId}`, { method: 'DELETE' });
     if (res.ok) {
@@ -4046,8 +4407,28 @@ async function deletePhoto(photoId) {
   }
 }
 
-function zoomImage(url) {
-  window.open(url, '_blank');
+function zoomImage(url, title = 'Visualização da Imagem', subtitle = '') {
+  if (!url) return;
+  const imgEl = document.getElementById('imageLightboxImg');
+  const titleEl = document.getElementById('imageLightboxTitle');
+  const subEl = document.getElementById('imageLightboxSubtitle');
+  if (!imgEl) {
+    window.open(url, '_blank');
+    return;
+  }
+
+  imgEl.src = url;
+  if (titleEl) titleEl.textContent = title || 'Visualização da Imagem';
+  if (subEl) {
+    if (subtitle && subtitle.trim()) {
+      subEl.textContent = subtitle.trim();
+      subEl.classList.remove('hidden');
+    } else {
+      subEl.textContent = '';
+      subEl.classList.add('hidden');
+    }
+  }
+  openModal('modalImageLightbox');
 }
 
 // ========================================================
@@ -4068,9 +4449,82 @@ async function loadContacts() {
     }
 
     applyContactFilters();
+    if (typeof populateGeneratorFreightCarriers === 'function') {
+      populateGeneratorFreightCarriers();
+    }
   } catch (err) {
     console.error('Error loading contacts:', err);
   }
+}
+
+const CONTACT_TYPES_META = {
+  cliente: { label: 'Cliente', badgeClass: 'bg-emerald-50 text-emerald-700 border border-emerald-200/70' },
+  fornecedor: { label: 'Fornecedor', badgeClass: 'bg-blue-50 text-blue-700 border border-blue-200/70' },
+  transportadora: { label: 'Transportadora', badgeClass: 'bg-amber-50 text-amber-800 border border-amber-200/80' }
+};
+
+function parseFreightNumInput(val) {
+  const clean = String(val ?? '').trim();
+  if (!clean) return null;
+  const num = Number(clean);
+  return (!isNaN(num) && num >= 0) ? num : null;
+}
+
+function toggleContactFreightFields(prefix) {
+  const typeEl = document.getElementById(`${prefix}Type`);
+  const isTransporter = typeEl && typeEl.value === 'transportadora';
+  const boxEl = document.getElementById(`${prefix}FreightFields`);
+  const phoneEl = document.getElementById(`${prefix}Phone`);
+  const phoneLabel = document.getElementById(`${prefix}PhoneLabel`);
+
+  if (boxEl) boxEl.classList.toggle('hidden', !isTransporter);
+  if (phoneEl) phoneEl.required = !isTransporter;
+  if (phoneLabel) {
+    phoneLabel.textContent = isTransporter
+      ? 'Telefone / WhatsApp (opcional para transportadora)'
+      : 'Telefone / WhatsApp *';
+  }
+}
+
+function populateContactFreightFields(prefix, contact = null) {
+  const rules = (contact && contact.freight_rules && typeof contact.freight_rules === 'object')
+    ? contact.freight_rules
+    : {};
+  const setVal = (id, v) => {
+    const el = document.getElementById(id);
+    if (el) el.value = v;
+  };
+
+  setVal(`${prefix}FreightRatePair`, contact && Number(contact.freight_rate_pair) > 0 ? Number(contact.freight_rate_pair).toFixed(2) : '');
+  setVal(`${prefix}FreightDestination`, rules.destination || 'Barracão');
+  setVal(`${prefix}FreightAdulto`, (rules.adulto !== null && rules.adulto !== undefined) ? Number(rules.adulto).toFixed(2) : '');
+  setVal(`${prefix}FreightInfantil`, (rules.infantil_bebe !== null && rules.infantil_bebe !== undefined) ? Number(rules.infantil_bebe).toFixed(2) : '');
+  setVal(`${prefix}FreightChinelo`, (rules.chinelo !== null && rules.chinelo !== undefined) ? Number(rules.chinelo).toFixed(2) : '');
+  setVal(`${prefix}FreightRuleNotes`, rules.rule_notes || '');
+  toggleContactFreightFields(prefix);
+}
+
+function readContactFreightFields(prefix) {
+  return {
+    freight_rate_pair: Math.max(0, Number(document.getElementById(`${prefix}FreightRatePair`)?.value) || 0),
+    freight_rules: {
+      destination: (document.getElementById(`${prefix}FreightDestination`)?.value || '').trim() || 'Barracão',
+      adulto: parseFreightNumInput(document.getElementById(`${prefix}FreightAdulto`)?.value),
+      infantil_bebe: parseFreightNumInput(document.getElementById(`${prefix}FreightInfantil`)?.value),
+      chinelo: parseFreightNumInput(document.getElementById(`${prefix}FreightChinelo`)?.value),
+      rule_notes: (document.getElementById(`${prefix}FreightRuleNotes`)?.value || '').trim()
+    }
+  };
+}
+
+function formatFreightSummaryLine(contact) {
+  const baseRate = Number(contact?.freight_rate_pair) || 0;
+  const rules = contact?.freight_rules || {};
+  const parts = [];
+  if (rules.adulto !== null && rules.adulto !== undefined) parts.push(`Adulto: ${formatCurrency(rules.adulto)}`);
+  if (rules.infantil_bebe !== null && rules.infantil_bebe !== undefined) parts.push(`Infantil: ${formatCurrency(rules.infantil_bebe)}`);
+  if (rules.chinelo !== null && rules.chinelo !== undefined) parts.push(`Chinelo: ${formatCurrency(rules.chinelo)}`);
+  return { baseRate, rules, categoryParts: parts };
 }
 
 const CONTACT_NATIONALITIES = {
@@ -4096,6 +4550,7 @@ function filterContactsType(type) {
   state.contactFilterType = type;
   document.getElementById('btnFilterClients').classList.toggle('active', type === 'cliente');
   document.getElementById('btnFilterSuppliers').classList.toggle('active', type === 'fornecedor');
+  document.getElementById('btnFilterTransporters')?.classList.toggle('active', type === 'transportadora');
   document.getElementById('btnFilterAllContacts').classList.toggle('active', type === '');
   applyContactFilters();
 }
@@ -4137,9 +4592,12 @@ function renderContacts(contacts) {
 
   container.innerHTML = contacts.map(c => {
     const isClient = c.type === 'cliente';
+    const isTransporter = c.type === 'transportadora';
+    const typeMeta = CONTACT_TYPES_META[c.type] || CONTACT_TYPES_META.cliente;
     const waUrl = getWhatsAppUrl(c.phone);
     const hasDebt = isClient && c.total_debt > 0;
     const natMeta = getContactNationalityMeta(c.nationality);
+    const freightInfo = isTransporter ? formatFreightSummaryLine(c) : null;
 
     return `
       <div class="bg-white rounded-xl border ${hasDebt ? 'border-rose-200' : 'border-slate-200'} p-5 shadow-xs flex flex-col justify-between gap-4 hover:border-slate-300 transition">
@@ -4147,18 +4605,20 @@ function renderContacts(contacts) {
           <img src="${escapeHtml(c.photo_url || (isClient ? '/assets/client1.svg' : '/assets/supplier1.svg'))}"
             onclick="openContactProfileModal(${c.id})"
             class="w-11 h-11 rounded-full object-cover border border-slate-200 bg-slate-50 shrink-0 cursor-pointer hover:ring-2 hover:ring-slate-300 transition"
-            alt="${escapeHtml(c.name)}" title="Abrir perfil completo">
+            alt="${escapeHtml(c.name)}" data-tooltip="Abrir perfil completo">
           <div class="min-w-0 flex-1">
             <div class="flex items-start justify-between gap-2">
               <h3 onclick="openContactProfileModal(${c.id})"
                 class="text-sm font-bold text-slate-900 truncate cursor-pointer hover:text-slate-700 transition"
-                title="Abrir perfil completo">${escapeHtml(c.name)}</h3>
+                data-tooltip="Abrir perfil completo">${escapeHtml(c.name)}</h3>
               <div class="flex items-center gap-1 shrink-0">
-                <span class="px-1.5 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wide border ${natMeta.badgeClass}" title="Nacionalidade: ${escapeHtml(natMeta.label)}">
-                  ${escapeHtml(natMeta.code)}
-                </span>
-                <span class="px-2 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wide ${isClient ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/70' : 'bg-blue-50 text-blue-700 border border-blue-200/70'}">
-                  ${isClient ? 'Cliente' : 'Fornecedor'}
+                ${!isTransporter ? `
+                  <span class="px-1.5 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wide border ${natMeta.badgeClass}" data-tooltip="Nacionalidade: ${escapeHtml(natMeta.label)}">
+                    ${escapeHtml(natMeta.code)}
+                  </span>
+                ` : ''}
+                <span class="px-2 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wide ${typeMeta.badgeClass}">
+                  ${escapeHtml(typeMeta.label)}
                 </span>
               </div>
             </div>
@@ -4167,43 +4627,69 @@ function renderContacts(contacts) {
                 ${ICONS.phone}
                 <span class="truncate">${escapeHtml(c.phone || 'Sem telefone')}</span>
               </span>
-              <span class="text-slate-300">·</span>
-              <span class="text-[11px] font-medium text-slate-600 shrink-0">${escapeHtml(natMeta.label)}</span>
+              ${!isTransporter ? `<span class="text-slate-300">·</span><span class="text-[11px] font-medium text-slate-600 shrink-0">${escapeHtml(natMeta.label)}</span>` : `<span class="text-slate-300">·</span><span class="text-[11px] font-medium text-slate-600 shrink-0">${escapeHtml(freightInfo.rules.destination || 'Barracão')}</span>`}
             </div>
 
             ${isClient ? `
               <div class="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs">
-                <span class="text-slate-500">${c.total_orders || 0} ${(c.total_orders || 0) === 1 ? 'pedido' : 'pedidos'}</span>
                 <span class="text-slate-500">Comprado: <strong class="text-slate-900 tabular-nums">${formatCurrency(c.total_spent)}</strong></span>
                 ${hasDebt ? `<span class="text-rose-600 font-semibold tabular-nums">Pendente: ${formatCurrency(c.total_debt)}</span>` : '<span class="text-emerald-600 font-medium">Em dia</span>'}
               </div>
-            ` : `
-              <div class="mt-3 pt-3 border-t border-slate-100 text-xs text-slate-500">
-                Modelos vinculados: <strong class="text-slate-900">${c.supplied_models_count || 0}</strong>
+            ` : isTransporter ? `
+              <div class="mt-3 pt-3 border-t border-slate-100 space-y-1 text-xs text-slate-600">
+                <div>Frete padrão: <strong class="text-slate-900 tabular-nums">${formatCurrency(freightInfo.baseRate)}/par</strong></div>
+                ${freightInfo.categoryParts.length ? `<div class="text-[11px] text-slate-500">${escapeHtml(freightInfo.categoryParts.join(' · '))}</div>` : ''}
               </div>
-            `}
+            ` : ''}
 
             ${c.notes ? `<p class="text-xs text-slate-500 mt-2 line-clamp-2">${escapeHtml(c.notes)}</p>` : ''}
           </div>
         </div>
 
-        <div class="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-slate-100">
-          ${c.phone ? `
-            <a href="${waUrl}" target="_blank" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 transition">
-              ${ICONS.chat}
-              <span>WhatsApp</span>
-            </a>
+        <div class="space-y-2.5 mt-auto">
+          ${isClient ? `
+            <button onclick="openClientOrdersModal(${c.id})" class="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs font-semibold text-slate-800 bg-slate-50 border border-slate-200 hover:bg-slate-100 hover:border-slate-300 transition">
+              <span class="inline-flex items-center gap-2">
+                ${ICONS.clock}
+                <span>Histórico de Pedidos</span>
+              </span>
+              <span class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 tabular-nums">
+                <span>${c.total_orders || 0} ${(c.total_orders || 0) === 1 ? 'pedido' : 'pedidos'}</span>
+                <svg class="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/></svg>
+              </span>
+            </button>
+          ` : !isTransporter ? `
+            <button onclick="openSupplierModelsModal(${c.id})" class="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs font-semibold text-blue-900 bg-blue-50/70 border border-blue-200/80 hover:bg-blue-100/70 hover:border-blue-300 transition">
+              <span class="inline-flex items-center gap-2">
+                ${ICONS.box}
+                <span>Modelos Vinculados</span>
+              </span>
+              <span class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-700 tabular-nums">
+                <span>${c.supplied_models_count || 0} ${(c.supplied_models_count || 0) === 1 ? 'modelo' : 'modelos'}</span>
+                <svg class="w-3.5 h-3.5 text-blue-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/></svg>
+              </span>
+            </button>
           ` : ''}
-          <button onclick="openContactProfileModal(${c.id})" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-900 bg-slate-100 border border-slate-200 hover:bg-slate-200 transition">
-            <span>Perfil</span>
-          </button>
-          <button onclick="openEditContactModal(${c.id})" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 transition">
-            ${ICONS.edit}
-            <span>Editar</span>
-          </button>
-          <button onclick="deleteContact(${c.id})" class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition" title="Excluir contato" aria-label="Excluir contato">
-            ${ICONS.trash}
-          </button>
+
+          <div class="flex items-center justify-between gap-2 pt-2.5 border-t border-slate-100">
+            <div>
+              ${c.phone ? `
+                <a href="${waUrl}" target="_blank" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 transition">
+                  ${ICONS.chat}
+                  <span>WhatsApp</span>
+                </a>
+              ` : ''}
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button onclick="openContactProfileModal(${c.id})" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 transition">
+                ${ICONS.edit}
+                <span>Editar Perfil</span>
+              </button>
+              <button onclick="deleteContact(${c.id})" class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition" data-tooltip="Excluir contato" aria-label="Excluir contato">
+                ${ICONS.trash}
+              </button>
+            </div>
+          </div>
         </div>
       </div>
     `;
@@ -4217,13 +4703,16 @@ function openNewContactModal() {
   document.getElementById('btnSubmitContact').textContent = 'Salvar Contato';
   document.getElementById('formNewContact').reset();
 
-  const defaultType = state.contactFilterType === 'fornecedor' ? 'fornecedor' : 'cliente';
+  const defaultType = ['fornecedor', 'transportadora'].includes(state.contactFilterType)
+    ? state.contactFilterType
+    : 'cliente';
   document.getElementById('contactType').value = defaultType;
   const natEl = document.getElementById('contactNationality');
   if (natEl) natEl.value = 'brasil';
-  document.getElementById('contactPhotoPreview').src = defaultType === 'fornecedor' ? '/assets/supplier1.svg' : '/assets/client1.svg';
+  document.getElementById('contactPhotoPreview').src = defaultType === 'cliente' ? '/assets/client1.svg' : '/assets/supplier1.svg';
   state.selectedContactPhotoBase64 = null;
   state.selectedContactPhotoName = '';
+  populateContactFreightFields('contact', null);
 
   openModal('modalNewContact');
 }
@@ -4235,9 +4724,10 @@ function openEditContactModal(contactId) {
     return;
   }
 
+  const typeMeta = CONTACT_TYPES_META[contact.type] || CONTACT_TYPES_META.cliente;
   document.getElementById('contactEditId').value = contact.id;
   document.getElementById('contactCurrentPhoto').value = contact.photo_url || '';
-  document.getElementById('modalContactTitle').textContent = `Editar ${contact.type === 'fornecedor' ? 'Fornecedor' : 'Cliente'}`;
+  document.getElementById('modalContactTitle').textContent = `Editar ${typeMeta.label}`;
   document.getElementById('btnSubmitContact').textContent = 'Salvar Alterações';
 
   document.getElementById('contactType').value = contact.type || 'cliente';
@@ -4246,8 +4736,9 @@ function openEditContactModal(contactId) {
   const natEl = document.getElementById('contactNationality');
   if (natEl) natEl.value = contact.nationality || 'brasil';
   document.getElementById('contactNotes').value = contact.notes || '';
-  document.getElementById('contactPhotoPreview').src = contact.photo_url || (contact.type === 'fornecedor' ? '/assets/supplier1.svg' : '/assets/client1.svg');
+  document.getElementById('contactPhotoPreview').src = contact.photo_url || (contact.type === 'cliente' ? '/assets/client1.svg' : '/assets/supplier1.svg');
   document.getElementById('contactPhotoInput').value = '';
+  populateContactFreightFields('contact', contact);
 
   state.selectedContactPhotoBase64 = null;
   state.selectedContactPhotoName = '';
@@ -4314,49 +4805,97 @@ async function saveContactPayload(editId, payload) {
 
 async function handleSaveContact(e) {
   e.preventDefault();
+  if (!validateFormFields(e.currentTarget || e.target)) return;
   const editId = document.getElementById('contactEditId').value;
   const type = document.getElementById('contactType').value;
   const name = document.getElementById('contactName').value.trim();
   const phone = document.getElementById('contactPhone').value.trim();
   const nationality = document.getElementById('contactNationality')?.value || 'brasil';
   const notes = document.getElementById('contactNotes').value.trim();
+  const freightData = readContactFreightFields('contact');
   let photoUrl = document.getElementById('contactCurrentPhoto').value;
 
-  try {
-    photoUrl = await uploadContactAvatarIfNeeded(
-      state.selectedContactPhotoBase64,
-      state.selectedContactPhotoName,
-      photoUrl
-    );
+  await withFormSubmitLock(document.getElementById('formNewContact'), async () => {
+    try {
+      photoUrl = await uploadContactAvatarIfNeeded(
+        state.selectedContactPhotoBase64,
+        state.selectedContactPhotoName,
+        photoUrl
+      );
 
-    const payload = { type, name, phone, nationality, notes };
-    if (photoUrl) payload.photo_url = photoUrl;
+      const payload = { type, name, phone, nationality, notes, ...freightData };
+      if (photoUrl) payload.photo_url = photoUrl;
 
-    await saveContactPayload(editId, payload);
-    showToast(editId ? 'Contato atualizado com sucesso.' : 'Contato cadastrado com sucesso.');
-    closeModal('modalNewContact');
-    document.getElementById('formNewContact').reset();
-    state.selectedContactPhotoBase64 = null;
-    state.selectedContactPhotoName = '';
-    await Promise.all([loadContacts(), loadOrders(), loadDashboard(), loadModels()]);
-  } catch (err) {
-    showToast(err.message || 'Erro de conexão.', 'error');
-  }
+      await saveContactPayload(editId, payload);
+      showToast(editId ? 'Contato atualizado com sucesso.' : 'Contato cadastrado com sucesso.');
+      closeModal('modalNewContact');
+      document.getElementById('formNewContact').reset();
+      state.selectedContactPhotoBase64 = null;
+      state.selectedContactPhotoName = '';
+      await Promise.all([loadContacts(), loadOrders(), loadDashboard(), loadModels()]);
+    } catch (err) {
+      showToast(err.message || 'Erro de conexão.', 'error');
+    }
+  });
 }
 
-async function openContactProfileModal(contactId, silent = false) {
+async function fetchContactDetails(contactId, silent = false, errorMsg = 'Não foi possível carregar os dados do contato.') {
   try {
     const res = await fetch(`/api/contacts/${contactId}`);
     if (!res.ok) {
-      if (!silent) showToast('Não foi possível abrir o perfil do contato.', 'error');
-      return;
+      if (!silent) showToast(errorMsg, 'error');
+      return null;
     }
-    const profile = await res.json();
-    renderContactProfile(profile);
-    if (!silent) openModal('modalContactProfile');
+    return await res.json();
   } catch (err) {
-    if (!silent) showToast('Erro ao carregar perfil do contato.', 'error');
+    if (!silent) showToast('Erro de conexão ao carregar contato.', 'error');
+    return null;
   }
+}
+
+function buildClientSummaryCardsHtml(profile) {
+  const totalDebt = Number(profile.total_debt) || 0;
+  return `
+    <div class="p-3 rounded-xl bg-white border border-slate-200">
+      <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Total Comprado</div>
+      <div class="text-sm font-bold text-slate-900 tabular-nums mt-0.5">${formatCurrency(profile.total_spent || 0)}</div>
+    </div>
+    <div class="p-3 rounded-xl bg-white border ${totalDebt > 0 ? 'border-rose-200 bg-rose-50/30' : 'border-emerald-200 bg-emerald-50/30'}">
+      <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Saldo Pendente</div>
+      <div class="text-sm font-bold tabular-nums mt-0.5 ${totalDebt > 0 ? 'text-rose-600' : 'text-emerald-600'}">
+        ${totalDebt > 0 ? formatCurrency(totalDebt) : 'Em dia'}
+      </div>
+    </div>
+    <div class="p-3 rounded-xl bg-white border border-slate-200">
+      <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Pedidos</div>
+      <div class="text-sm font-bold text-slate-900 tabular-nums mt-0.5">${profile.total_orders || 0}</div>
+    </div>
+    <div class="p-3 rounded-xl bg-white border border-slate-200">
+      <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Volume Total</div>
+      <div class="text-sm font-bold text-slate-900 tabular-nums mt-0.5">${profile.total_boxes || 0} cx · ${profile.total_pairs || 0}p</div>
+    </div>
+  `;
+}
+
+async function openContactProfileModal(contactId, silent = false) {
+  const profile = await fetchContactDetails(contactId, silent, 'Não foi possível abrir o perfil do contato.');
+  if (!profile) return;
+  renderContactProfile(profile);
+  if (!silent) openModal('modalContactProfile');
+}
+
+async function openClientOrdersModal(contactId) {
+  const profile = await fetchContactDetails(contactId, false, 'Não foi possível carregar o histórico de pedidos.');
+  if (!profile) return;
+  renderClientOrdersModal(profile);
+  openModal('modalClientOrders');
+}
+
+async function openSupplierModelsModal(contactId) {
+  const profile = await fetchContactDetails(contactId, false, 'Não foi possível carregar os modelos vinculados.');
+  if (!profile) return;
+  renderSupplierModelsModal(profile);
+  openModal('modalSupplierModels');
 }
 
 function renderContactProfileOrderCard(ord) {
@@ -4424,6 +4963,8 @@ function renderContactProfileOrderCard(ord) {
 
 function renderContactProfile(profile) {
   const isClient = profile.type === 'cliente';
+  const isTransporter = profile.type === 'transportadora';
+  const typeMeta = CONTACT_TYPES_META[profile.type] || CONTACT_TYPES_META.cliente;
   const defaultAvatar = isClient ? '/assets/client1.svg' : '/assets/supplier1.svg';
   const avatarUrl = profile.photo_url || defaultAvatar;
   const natMeta = getContactNationalityMeta(profile.nationality);
@@ -4433,15 +4974,22 @@ function renderContactProfile(profile) {
   document.getElementById('profileContactAvatar').src = avatarUrl;
   document.getElementById('profileContactFormAvatar').src = avatarUrl;
   document.getElementById('profileContactTitle').textContent = profile.name || 'Perfil';
-  document.getElementById('profileContactPhoneSubtitle').textContent = `${profile.phone || 'Sem telefone'} · ${natMeta.label}`;
+  document.getElementById('profileContactPhoneSubtitle').textContent = isTransporter
+    ? `${profile.phone || 'Sem telefone'} · Destino: ${profile.freight_rules?.destination || 'Barracão'}`
+    : `${profile.phone || 'Sem telefone'} · ${natMeta.label}`;
 
   const typeBadge = document.getElementById('profileContactTypeBadge');
-  typeBadge.textContent = isClient ? 'Cliente' : 'Fornecedor';
-  typeBadge.className = `px-2 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wide shrink-0 ${isClient ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/70' : 'bg-blue-50 text-blue-700 border border-blue-200/70'}`;
+  typeBadge.textContent = typeMeta.label;
+  typeBadge.className = `px-2 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wide shrink-0 ${typeMeta.badgeClass}`;
 
   const natBadge = document.getElementById('profileContactNationalityBadge');
-  natBadge.textContent = `${natMeta.code} · ${natMeta.label}`;
-  natBadge.className = `px-2 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wide shrink-0 border ${natMeta.badgeClass}`;
+  if (isTransporter) {
+    natBadge.classList.add('hidden');
+  } else {
+    natBadge.classList.remove('hidden');
+    natBadge.textContent = `${natMeta.code} · ${natMeta.label}`;
+    natBadge.className = `px-2 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wide shrink-0 border ${natMeta.badgeClass}`;
+  }
 
   const waBtn = document.getElementById('profileContactWaBtn');
   if (profile.phone) {
@@ -4457,91 +5005,115 @@ function renderContactProfile(profile) {
   document.getElementById('profileContactPhone').value = profile.phone || '';
   document.getElementById('profileContactNotes').value = profile.notes || '';
   document.getElementById('profileContactPhotoInput').value = '';
+  populateContactFreightFields('profileContact', profile);
   state.selectedProfileContactPhotoBase64 = null;
   state.selectedProfileContactPhotoName = '';
 
   const statsGrid = document.getElementById('profileContactStatsGrid');
-  const historyTitle = document.getElementById('profileContactHistoryTitle');
-  const historyHint = document.getElementById('profileContactHistoryHint');
-  const historyCount = document.getElementById('profileContactHistoryCount');
-  const historyList = document.getElementById('profileContactHistoryList');
+  if (!statsGrid) return;
 
   if (isClient) {
-    const orders = profile.orders || [];
-    const totalDebt = Number(profile.total_debt) || 0;
+    statsGrid.innerHTML = buildClientSummaryCardsHtml(profile);
+  } else if (isTransporter) {
+    const freightInfo = formatFreightSummaryLine(profile);
+    const rules = freightInfo.rules;
     statsGrid.innerHTML = `
-      <div class="p-3 rounded-xl bg-white border border-slate-200">
-        <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Total Comprado</div>
-        <div class="text-sm font-bold text-slate-900 tabular-nums mt-0.5">${formatCurrency(profile.total_spent || 0)}</div>
+      <div class="p-3 rounded-xl bg-white border border-slate-200 col-span-2">
+        <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Valor Padrão / Par</div>
+        <div class="text-sm font-bold text-slate-900 tabular-nums mt-0.5">${formatCurrency(freightInfo.baseRate)}</div>
       </div>
-      <div class="p-3 rounded-xl bg-white border ${totalDebt > 0 ? 'border-rose-200 bg-rose-50/30' : 'border-emerald-200 bg-emerald-50/30'}">
-        <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Saldo Pendente</div>
-        <div class="text-sm font-bold tabular-nums mt-0.5 ${totalDebt > 0 ? 'text-rose-600' : 'text-emerald-600'}">
-          ${totalDebt > 0 ? formatCurrency(totalDebt) : 'Em dia'}
-        </div>
-      </div>
-      <div class="p-3 rounded-xl bg-white border border-slate-200">
-        <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Pedidos</div>
-        <div class="text-sm font-bold text-slate-900 tabular-nums mt-0.5">${profile.total_orders || 0}</div>
-      </div>
-      <div class="p-3 rounded-xl bg-white border border-slate-200">
-        <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Volume Total</div>
-        <div class="text-sm font-bold text-slate-900 tabular-nums mt-0.5">${profile.total_boxes || 0} cx · ${profile.total_pairs || 0}p</div>
+      <div class="p-3 rounded-xl bg-white border border-slate-200 col-span-2">
+        <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Destino</div>
+        <div class="text-sm font-bold text-slate-900 mt-0.5">${escapeHtml(rules.destination || 'Barracão')}</div>
       </div>
     `;
-
-    historyTitle.textContent = 'Histórico de Pedidos';
-    historyHint.textContent = 'Clique em um pedido para abrir sua descrição completa.';
-    historyCount.textContent = `${orders.length} ${orders.length === 1 ? 'pedido' : 'pedidos'}`;
-
-    if (orders.length === 0) {
-      historyList.innerHTML = `
-        <div class="p-8 rounded-xl bg-slate-50 border border-dashed border-slate-300 text-center text-xs text-slate-500">
-          Este cliente ainda não possui pedidos registrados.
-        </div>
-      `;
-    } else {
-      historyList.innerHTML = orders.map(renderContactProfileOrderCard).join('');
-    }
   } else {
     const supplied = profile.supplied_models || [];
     statsGrid.innerHTML = `
-      <div class="p-3 rounded-xl bg-white border border-slate-200">
+      <div class="p-3 rounded-xl bg-white border border-slate-200 col-span-2">
         <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Modelos Vinculados</div>
         <div class="text-sm font-bold text-slate-900 tabular-nums mt-0.5">${supplied.length}</div>
       </div>
-      <div class="p-3 rounded-xl bg-white border border-slate-200">
+      <div class="p-3 rounded-xl bg-white border border-slate-200 col-span-2">
         <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Nacionalidade</div>
         <div class="text-sm font-bold text-slate-900 mt-0.5">${escapeHtml(natMeta.label)}</div>
       </div>
     `;
-
-    historyTitle.textContent = 'Modelos Fornecidos';
-    historyHint.textContent = 'Modelos vinculados a este fornecedor.';
-    historyCount.textContent = `${supplied.length} ${supplied.length === 1 ? 'modelo' : 'modelos'}`;
-
-    if (supplied.length === 0) {
-      historyList.innerHTML = `
-        <div class="p-8 rounded-xl bg-slate-50 border border-dashed border-slate-300 text-center text-xs text-slate-500">
-          Nenhum modelo vinculado a este fornecedor.
-        </div>
-      `;
-    } else {
-      historyList.innerHTML = supplied.map(m => `
-        <div class="p-3.5 rounded-xl bg-white border border-slate-200 flex items-center justify-between gap-3">
-          <div class="min-w-0">
-            <div class="text-xs font-bold text-slate-900 truncate">${escapeHtml(m.model_name)}</div>
-            <div class="text-[11px] text-slate-500 mt-0.5">${escapeHtml(m.model_brand || 'Sem marca')}${m.notes ? ` · ${escapeHtml(m.notes)}` : ''}</div>
-          </div>
-          <span class="text-xs font-bold text-slate-900 tabular-nums shrink-0">${formatCurrency(m.cost_price || 0)}/par</span>
-        </div>
-      `).join('');
-    }
   }
+}
+
+function renderClientOrdersModal(profile) {
+  const natMeta = getContactNationalityMeta(profile.nationality);
+  document.getElementById('clientOrdersAvatar').src = profile.photo_url || '/assets/client1.svg';
+  document.getElementById('clientOrdersTitle').textContent = `${profile.name || 'Cliente'} — Histórico de Pedidos`;
+
+  const natBadge = document.getElementById('clientOrdersNationalityBadge');
+  natBadge.textContent = `${natMeta.code} · ${natMeta.label}`;
+  natBadge.className = `px-2 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wide shrink-0 border ${natMeta.badgeClass}`;
+
+  const orders = profile.orders || [];
+  document.getElementById('clientOrdersModalCount').textContent = `${orders.length} ${orders.length === 1 ? 'pedido' : 'pedidos'}`;
+  document.getElementById('clientOrdersStatsGrid').innerHTML = buildClientSummaryCardsHtml(profile);
+
+  const listEl = document.getElementById('clientOrdersModalList');
+  if (orders.length === 0) {
+    listEl.innerHTML = `
+      <div class="p-8 rounded-xl bg-slate-50 border border-dashed border-slate-300 text-center text-xs text-slate-500">
+        Este cliente ainda não possui pedidos registrados.
+      </div>
+    `;
+  } else {
+    listEl.innerHTML = orders.map(renderContactProfileOrderCard).join('');
+  }
+}
+
+function renderSupplierModelsModal(profile) {
+  document.getElementById('supplierModelsAvatar').src = profile.photo_url || '/assets/supplier1.svg';
+  document.getElementById('supplierModelsTitle').textContent = `${profile.name || 'Fornecedor'} — Modelos Vinculados`;
+
+  const supplied = profile.supplied_models || [];
+  document.getElementById('supplierModelsModalCount').textContent = `${supplied.length} ${supplied.length === 1 ? 'modelo' : 'modelos'}`;
+
+  const listEl = document.getElementById('supplierModelsModalList');
+  if (supplied.length === 0) {
+    listEl.innerHTML = `
+      <div class="p-8 rounded-xl bg-slate-50 border border-dashed border-slate-300 text-center text-xs text-slate-500">
+        Nenhum modelo vinculado a este fornecedor.
+      </div>
+    `;
+    return;
+  }
+
+  listEl.innerHTML = supplied.map(m => {
+    const catMeta = MODEL_CATEGORIES[m.model_category || ''];
+    const catBadge = catMeta
+      ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold border ${catMeta.badgeClass}">${escapeHtml(catMeta.label)}</span>`
+      : '';
+    return `
+      <div onclick="openModelFromSupplierModal(${m.model_id})"
+        class="group p-3.5 rounded-xl bg-white border border-slate-200 hover:border-slate-900 hover:shadow-xs transition cursor-pointer flex items-center justify-between gap-3">
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="text-xs font-bold text-slate-900 truncate">${escapeHtml(m.model_name)}</span>
+            ${catBadge}
+          </div>
+          <div class="text-[11px] text-slate-500 mt-0.5">${escapeHtml(m.model_brand || 'Sem marca')}${m.notes ? ` · ${escapeHtml(m.notes)}` : ''}</div>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <span class="text-xs font-bold text-slate-900 tabular-nums">${formatCurrency(m.cost_price || 0)}/par</span>
+          <span class="inline-flex items-center gap-0.5 text-[11px] font-semibold text-slate-500 group-hover:text-slate-900 transition">
+            <span>Abrir</span>
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/></svg>
+          </span>
+        </div>
+      </div>
+    `;
+  }).join('');
 }
 
 async function handleSaveContactProfile(e) {
   e.preventDefault();
+  if (!validateFormFields(e.currentTarget || e.target)) return;
   const contactId = document.getElementById('profileContactId').value;
   if (!contactId) return;
 
@@ -4550,37 +5122,46 @@ async function handleSaveContactProfile(e) {
   const phone = document.getElementById('profileContactPhone').value.trim();
   const nationality = document.getElementById('profileContactNationality').value || 'brasil';
   const notes = document.getElementById('profileContactNotes').value.trim();
+  const freightData = readContactFreightFields('profileContact');
   let photoUrl = document.getElementById('profileContactCurrentPhoto').value;
 
-  try {
-    photoUrl = await uploadContactAvatarIfNeeded(
-      state.selectedProfileContactPhotoBase64,
-      state.selectedProfileContactPhotoName,
-      photoUrl
-    );
+  await withFormSubmitLock(document.getElementById('formContactProfile'), async () => {
+    try {
+      photoUrl = await uploadContactAvatarIfNeeded(
+        state.selectedProfileContactPhotoBase64,
+        state.selectedProfileContactPhotoName,
+        photoUrl
+      );
 
-    const payload = { type, name, phone, nationality, notes };
-    if (photoUrl) payload.photo_url = photoUrl;
+      const payload = { type, name, phone, nationality, notes, ...freightData };
+      if (photoUrl) payload.photo_url = photoUrl;
 
-    await saveContactPayload(contactId, payload);
-    showToast('Perfil atualizado com sucesso.');
-    state.selectedProfileContactPhotoBase64 = null;
-    state.selectedProfileContactPhotoName = '';
+      await saveContactPayload(contactId, payload);
+      showToast('Perfil atualizado com sucesso.');
+      state.selectedProfileContactPhotoBase64 = null;
+      state.selectedProfileContactPhotoName = '';
 
-    await Promise.all([
-      loadContacts(),
-      loadOrders(),
-      loadDashboard(),
-      loadModels(),
-      openContactProfileModal(contactId, true)
-    ]);
-  } catch (err) {
-    showToast(err.message || 'Erro ao salvar perfil.', 'error');
-  }
+      await Promise.all([
+        loadContacts(),
+        loadOrders(),
+        loadDashboard(),
+        loadModels(),
+        openContactProfileModal(contactId, true)
+      ]);
+    } catch (err) {
+      showToast(err.message || 'Erro ao salvar perfil.', 'error');
+    }
+  });
 }
 
 async function deleteContact(id) {
-  if (!confirm('Deseja excluir este contato?')) return;
+  const ok = await openConfirmModal({
+    title: 'Excluir contato',
+    message: 'Deseja realmente excluir este contato?',
+    confirmText: 'Excluir Contato',
+    danger: true
+  });
+  if (!ok) return;
   try {
     const res = await fetch(`/api/contacts/${id}`, { method: 'DELETE' });
     if (res.ok) {
@@ -5158,7 +5739,7 @@ function renderImportPreview() {
             aria-label="Nome do contato"
             oninput="updateImportRowField(${row.idx}, 'name', this.value)"
             class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900">
-          ${row.notes ? `<p class="text-[11px] text-slate-500 mt-1 truncate max-w-[260px]" title="${escapeHtml(row.notes)}">${escapeHtml(row.notes)}</p>` : ''}
+          ${row.notes ? `<p class="text-[11px] text-slate-500 mt-1 truncate max-w-[260px]" data-tooltip="${escapeHtml(row.notes)}">${escapeHtml(row.notes)}</p>` : ''}
         </td>
         <td class="py-2 px-3 align-middle">
           <input type="text" value="${escapeHtml(row.phone)}"
@@ -5181,7 +5762,7 @@ function renderImportPreview() {
         </td>
         <td class="py-2 px-3 align-middle">
           ${row.isDuplicate
-            ? `<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200" title="${escapeHtml(row.duplicateReason)}">${escapeHtml(row.duplicateReason)}</span>`
+            ? `<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200" data-tooltip="${escapeHtml(row.duplicateReason)}">${escapeHtml(row.duplicateReason)}</span>`
             : `<span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/80">Novo</span>`
           }
         </td>
@@ -5316,16 +5897,171 @@ let currentOrderCustomerName = '';
 let currentGeneratorOrderId = null;
 
 function initGenerator() {
-  generatorItems = [
-    { model_name: 'Adidas Campus', color: 'Preto / Vinho', cut_type: 'baixa', quantity: 2, unit_price: 250 },
-    { model_name: 'Adidas Campus', color: 'Preto / Vinho', cut_type: 'alta', quantity: 3, unit_price: 260 },
-    { model_name: 'Adidas Campus', color: 'Preto / Branco', cut_type: 'baixa', quantity: 1, unit_price: 250 },
-    { model_name: 'Adidas Campus', color: 'Preto / Branco', cut_type: 'alta', quantity: 1, unit_price: 260 },
-    { model_name: 'Air Force One', color: 'Branco', cut_type: 'baixa', quantity: 3, unit_price: 250 }
-  ];
+  generatorItems = [];
 
+  const freightChk = document.getElementById('genFreightEnabled');
+  if (freightChk) freightChk.checked = false;
+  populateGeneratorFreightCarriers();
+  onGenFreightToggle();
   renderGeneratorManualRows();
   updateGeneratorPreview();
+}
+
+function openTransportersTab() {
+  switchTab('tab-contacts');
+  filterContactsType('transportadora');
+}
+
+function populateGeneratorFreightCarriers() {
+  const sel = document.getElementById('genFreightCarrierSelect');
+  if (!sel) return;
+  const prevVal = sel.value;
+  const carriers = (state.contacts || []).filter(c => c.type === 'transportadora');
+
+  sel.innerHTML = `<option value="">Selecione uma transportadora...</option>` +
+    carriers.map(c => {
+      const rate = Number(c.freight_rate_pair) || 0;
+      const rateLabel = rate > 0 ? ` (${formatCurrency(rate)}/par)` : ' (defina o valor/par)';
+      return `<option value="${c.id}">${escapeHtml(c.name)}${rateLabel}</option>`;
+    }).join('') +
+    `<option value="custom">+ Digitar manualmente</option>`;
+
+  if (prevVal && (prevVal === 'custom' || carriers.some(c => String(c.id) === String(prevVal)))) {
+    sel.value = prevVal;
+    if (prevVal !== 'custom') {
+      const selected = carriers.find(c => String(c.id) === String(prevVal));
+      if (selected) applyCarrierToGeneratorFields(selected, false);
+    }
+  }
+}
+
+function applyCarrierToGeneratorFields(carrier, triggerPreview = true) {
+  if (!carrier) return;
+  const nameEl = document.getElementById('genFreightCarrierName');
+  const destEl = document.getElementById('genFreightDestination');
+  const rateEl = document.getElementById('genFreightRatePair');
+  if (nameEl) nameEl.value = carrier.name || '';
+  if (destEl) destEl.value = (carrier.freight_rules && carrier.freight_rules.destination) || 'Barracão';
+  if (rateEl) rateEl.value = Number(carrier.freight_rate_pair) > 0 ? Number(carrier.freight_rate_pair).toFixed(2) : '';
+  if (triggerPreview) updateGeneratorPreview();
+}
+
+function onGenFreightToggle() {
+  const enabled = Boolean(document.getElementById('genFreightEnabled')?.checked);
+  const bodyEl = document.getElementById('genFreightBody');
+  const badgeEl = document.getElementById('genFreightStatusBadge');
+  if (bodyEl) bodyEl.classList.toggle('hidden', !enabled);
+  if (badgeEl) {
+    badgeEl.textContent = enabled ? 'Ativo' : 'Desativado';
+    badgeEl.className = enabled
+      ? 'px-2 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wide bg-emerald-50 text-emerald-700 border border-emerald-200'
+      : 'px-2 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wide bg-slate-200/80 text-slate-600';
+  }
+
+  if (enabled) {
+    const sel = document.getElementById('genFreightCarrierSelect');
+    const carriers = (state.contacts || []).filter(c => c.type === 'transportadora');
+    if (sel && !sel.value && carriers.length > 0) {
+      sel.value = String(carriers[0].id);
+      applyCarrierToGeneratorFields(carriers[0], false);
+    }
+    const destEl = document.getElementById('genFreightDestination');
+    if (destEl && !destEl.value.trim()) destEl.value = 'Barracão';
+  }
+  updateGeneratorPreview();
+}
+
+function onGenFreightCarrierChange() {
+  const sel = document.getElementById('genFreightCarrierSelect');
+  if (!sel) return;
+  const val = sel.value;
+  if (!val || val === 'custom') {
+    if (val === 'custom') {
+      const nameEl = document.getElementById('genFreightCarrierName');
+      if (nameEl) nameEl.focus();
+    }
+    updateGeneratorPreview();
+    return;
+  }
+  const carrier = (state.contacts || []).find(c => c.type === 'transportadora' && String(c.id) === String(val));
+  if (carrier) {
+    applyCarrierToGeneratorFields(carrier, true);
+  }
+}
+
+function onGenFreightManualRateInput() {
+  updateGeneratorPreview();
+}
+
+function resolveGeneratorItemCategory(item) {
+  if (item && item.category) return item.category;
+  const match = (state.models || []).find(m =>
+    (item.model_id && Number(m.id) === Number(item.model_id)) ||
+    normalizeSearchText(m.name) === normalizeSearchText(item.model_name)
+  );
+  return match ? (match.category || '') : '';
+}
+
+function getGeneratorFreightConfig() {
+  const enabled = Boolean(document.getElementById('genFreightEnabled')?.checked);
+  const carrierId = document.getElementById('genFreightCarrierSelect')?.value || '';
+  const carrierObj = (carrierId && carrierId !== 'custom')
+    ? (state.contacts || []).find(c => c.type === 'transportadora' && String(c.id) === String(carrierId))
+    : null;
+  const carrierName = (document.getElementById('genFreightCarrierName')?.value || '').trim() || (carrierObj?.name || 'Transportadora');
+  const destination = (document.getElementById('genFreightDestination')?.value || '').trim() || 'Barracão';
+  const rateInputRaw = document.getElementById('genFreightRatePair')?.value;
+  const manualBaseRate = Math.max(0, Number(rateInputRaw) || 0);
+  const carrierRules = (carrierObj && carrierObj.freight_rules) ? carrierObj.freight_rules : {};
+  const matchesCarrierBase = carrierObj && Math.abs(manualBaseRate - (Number(carrierObj.freight_rate_pair) || 0)) < 0.001;
+
+  return {
+    enabled,
+    carrierId,
+    carrierName,
+    destination,
+    baseRatePerPair: manualBaseRate,
+    categoryRates: matchesCarrierBase ? carrierRules : {}
+  };
+}
+
+function calculateGeneratorFreight(items, freightConfig) {
+  if (!freightConfig || !freightConfig.enabled) {
+    return { enabled: false, freightTotal: 0, totalPairs: 0, usedCategoryRule: false };
+  }
+
+  let totalPairs = 0;
+  let freightTotal = 0;
+  let usedCategoryRule = false;
+
+  (items || []).forEach(item => {
+    const qty = Math.max(1, Number(item.quantity) || 1);
+    const ppg = Number(item.pairs_per_grade) || 12;
+    const itemPairs = Number(item.total_pairs) || (qty * ppg);
+    totalPairs += itemPairs;
+
+    const cat = resolveGeneratorItemCategory(item);
+    const catRate = (cat && freightConfig.categoryRates && freightConfig.categoryRates[cat] !== null && freightConfig.categoryRates[cat] !== undefined)
+      ? Number(freightConfig.categoryRates[cat])
+      : null;
+
+    if (catRate !== null && !isNaN(catRate) && catRate >= 0) {
+      usedCategoryRule = true;
+      freightTotal += itemPairs * catRate;
+    } else {
+      freightTotal += itemPairs * (Number(freightConfig.baseRatePerPair) || 0);
+    }
+  });
+
+  return {
+    enabled: true,
+    carrierName: freightConfig.carrierName,
+    destination: freightConfig.destination,
+    baseRatePerPair: freightConfig.baseRatePerPair,
+    usedCategoryRule,
+    totalPairs,
+    freightTotal
+  };
 }
 
 async function loadPendingListOrders() {
@@ -5385,7 +6121,9 @@ async function loadOrderIntoGenerator() {
     currentGeneratorOrderId = null;
     currentOrderCustomerPhone = '';
     currentOrderCustomerName = '';
+    generatorItems = [];
     if (btnDone) btnDone.classList.add('hidden');
+    renderGeneratorManualRows();
     updateGeneratorPreview();
     return;
   }
@@ -5401,19 +6139,30 @@ async function loadOrderIntoGenerator() {
     }
 
     if (ord && ord.items) {
-      generatorItems = ord.items.map(i => ({
-        model_name: i.model_name,
-        color: i.color,
-        cut_type: i.cut_type,
-        quantity: i.quantity,
-        pairs_per_grade: i.pairs_per_grade || 12,
-        total_pairs: i.total_pairs || (i.quantity * (i.pairs_per_grade || 12)),
-        grade_notes: i.grade_notes || '',
-        unit_price: i.unit_price,
-        total_price: i.total_price
-      }));
+      generatorItems = ord.items.map(i => {
+        const mod = (state.models || []).find(m =>
+          (i.model_id && Number(m.id) === Number(i.model_id)) ||
+          normalizeSearchText(m.name) === normalizeSearchText(i.model_name)
+        );
+        return {
+          model_id: i.model_id || null,
+          model_name: i.model_name,
+          category: mod ? (mod.category || '') : '',
+          color: i.color,
+          cut_type: i.cut_type,
+          quantity: i.quantity,
+          pairs_per_grade: i.pairs_per_grade || 12,
+          total_pairs: i.total_pairs || (i.quantity * (i.pairs_per_grade || 12)),
+          grade_notes: i.grade_notes || '',
+          unit_price: i.unit_price,
+          total_price: i.total_price
+        };
+      });
       currentOrderCustomerPhone = ord.customer_phone || '';
       currentOrderCustomerName = ord.customer_name || '';
+      const freightChk = document.getElementById('genFreightEnabled');
+      if (freightChk) freightChk.checked = false;
+      onGenFreightToggle();
       renderGeneratorManualRows();
       updateGeneratorPreview();
     }
@@ -5430,10 +6179,12 @@ async function markCurrentGeneratorOrderDone() {
     currentGeneratorOrderId = null;
     currentOrderCustomerPhone = '';
     currentOrderCustomerName = '';
+    generatorItems = [];
     const sel = document.getElementById('genSelectOrder');
     if (sel) sel.value = '';
     const btnDone = document.getElementById('btnGenMarkDone');
     if (btnDone) btnDone.classList.add('hidden');
+    renderGeneratorManualRows();
     updateGeneratorPreview();
     showToast(`Lista do Pedido #${orderId} marcada como feita.`);
   }
@@ -5442,6 +6193,15 @@ async function markCurrentGeneratorOrderDone() {
 function renderGeneratorManualRows() {
   const container = document.getElementById('genManualItems');
   if (!container) return;
+
+  if (!generatorItems || generatorItems.length === 0) {
+    container.innerHTML = `
+      <div class="p-4 rounded-lg border border-dashed border-slate-200 bg-slate-50/60 text-center text-xs text-slate-500">
+        Nenhum item na lista. Selecione um pedido pendente acima ou clique em <strong>+ Adicionar Linha</strong>.
+      </div>
+    `;
+    return;
+  }
 
   container.innerHTML = generatorItems.map((item, idx) => `
     <div class="grid grid-cols-12 gap-1.5 items-center">
@@ -5452,7 +6212,7 @@ function renderGeneratorManualRows() {
         <input type="text" class="w-full px-2 py-1.5 rounded-md border border-slate-300 text-xs focus:outline-none focus:border-slate-900" placeholder="Cor" value="${escapeHtml(item.color)}" oninput="updateGeneratorItem(${idx}, 'color', this.value)">
       </div>
       <div class="col-span-3">
-        <select class="w-full px-1.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs focus:outline-none focus:border-slate-900" onchange="updateGeneratorItem(${idx}, 'cut_type', this.value)" title="Grade de numeração">
+        <select class="w-full px-1.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs focus:outline-none focus:border-slate-900" onchange="updateGeneratorItem(${idx}, 'cut_type', this.value)" data-tooltip="Grade de numeração">
           <option value="baixa" ${item.cut_type === 'baixa' ? 'selected' : ''}>Baixa (34-39)</option>
           <option value="alta" ${item.cut_type === 'alta' ? 'selected' : ''}>Alta (38-43)</option>
           <option value="especial" ${item.cut_type === 'especial' ? 'selected' : ''}>Especial</option>
@@ -5465,7 +6225,7 @@ function renderGeneratorManualRows() {
         <input type="number" step="0.01" class="w-full px-2 py-1.5 rounded-md border border-slate-300 text-xs tabular-nums focus:outline-none focus:border-slate-900" placeholder="Preço/par" value="${item.unit_price}" oninput="updateGeneratorItem(${idx}, 'unit_price', Number(this.value))">
       </div>
       <div class="col-span-1 text-right">
-        <button type="button" onclick="removeGeneratorRow(${idx})" class="p-1.5 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition" title="Remover" aria-label="Remover">
+        <button type="button" onclick="removeGeneratorRow(${idx})" class="p-1.5 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition" data-tooltip="Remover" aria-label="Remover">
           ${ICONS.x}
         </button>
       </div>
@@ -5504,7 +6264,10 @@ function updateGeneratorItem(idx, field, val) {
   }
 }
 
-function generateAsciiTreeClient(items, pixKey, pixName, customerName = '', discount = 0) {
+function generateAsciiTreeClient(items, pixKey, pixName, customerName = '', discount = 0, freightResult = null) {
+  if (!items || items.length === 0) {
+    return 'Nenhum item selecionado.\n\nSelecione um pedido pendente acima ou clique em "+ Adicionar Linha" para gerar a lista.';
+  }
   const divider = '--------------------------------';
   const lines = ['RESUMO DO PEDIDO'];
 
@@ -5588,13 +6351,24 @@ function generateAsciiTreeClient(items, pixKey, pixName, customerName = '', disc
   lines.push(divider);
   lines.push(`Total de caixas: ${totalBoxesAll} cx`);
   const discNum = Math.max(0, Number(discount) || 0);
+  const productsFinalVal = Math.max(0, totalValueAll - discNum);
+  const hasFreight = Boolean(freightResult && freightResult.enabled);
+  const freightVal = hasFreight ? Math.max(0, Number(freightResult.freightTotal) || 0) : 0;
+
   if (discNum > 0) {
-    const finalVal = Math.max(0, totalValueAll - discNum);
     lines.push(`Subtotal: R$ ${fmtMoney(totalValueAll)}`);
     lines.push(`Dedução: - R$ ${fmtMoney(discNum)}`);
-    lines.push(`Valor total: R$ ${fmtMoney(finalVal)}`);
+  }
+
+  if (hasFreight) {
+    if (discNum === 0) {
+      lines.push(`Subtotal produtos: R$ ${fmtMoney(productsFinalVal)}`);
+    }
+    const freightDest = freightResult.destination ? `${freightResult.destination} - ` : '';
+    lines.push(`Frete (${freightDest}${freightResult.carrierName}): R$ ${fmtMoney(freightVal)}`);
+    lines.push(`Valor total: R$ ${fmtMoney(productsFinalVal + freightVal)}`);
   } else {
-    lines.push(`Valor total: R$ ${fmtMoney(totalValueAll)}`);
+    lines.push(`Valor total: R$ ${fmtMoney(productsFinalVal)}`);
   }
   lines.push('');
   lines.push(`Chave: ${pixKey}`);
@@ -5606,12 +6380,32 @@ function generateAsciiTreeClient(items, pixKey, pixName, customerName = '', disc
 function updateGeneratorPreview() {
   const pixKey = document.getElementById('genPixKey')?.value || state.settings.pix_key || '00000000000';
   const pixName = document.getElementById('genPixName')?.value || state.settings.pix_name || 'SUA DISTRIBUIDORA LTDA';
-  const formattedText = generateAsciiTreeClient(generatorItems, pixKey, pixName, currentOrderCustomerName);
+  const freightConfig = getGeneratorFreightConfig();
+  const freightResult = calculateGeneratorFreight(generatorItems, freightConfig);
+
+  const summaryEl = document.getElementById('genFreightRuleSummary');
+  const totalEl = document.getElementById('genFreightTotalDisplay');
+  const badgeEl = document.getElementById('genFreightStatusBadge');
+  if (freightResult.enabled) {
+    if (summaryEl) {
+      summaryEl.textContent = freightResult.usedCategoryRule
+        ? `${freightResult.totalPairs} pares · Regras por categoria aplicadas`
+        : `${freightResult.totalPairs} pares × ${formatCurrency(freightResult.baseRatePerPair || 0)}/par`;
+    }
+    if (totalEl) totalEl.textContent = `Frete: ${formatCurrency(freightResult.freightTotal)}`;
+    if (badgeEl) badgeEl.textContent = `${freightResult.destination || 'Barracão'} · ${formatCurrency(freightResult.freightTotal)}`;
+  }
+
+  const formattedText = generateAsciiTreeClient(generatorItems, pixKey, pixName, currentOrderCustomerName, 0, freightResult);
   const previewEl = document.getElementById('genAsciiPreview');
   if (previewEl) previewEl.textContent = formattedText;
 }
 
 async function copyGeneratorText() {
+  if (!generatorItems || generatorItems.length === 0) {
+    showToast('Selecione um pedido ou adicione itens à lista.', 'error');
+    return;
+  }
   const text = document.getElementById('genAsciiPreview')?.textContent;
   if (!text) return;
   try {
@@ -5621,7 +6415,9 @@ async function copyGeneratorText() {
       currentGeneratorOrderId = null;
       currentOrderCustomerPhone = '';
       currentOrderCustomerName = '';
+      generatorItems = [];
       await markOrderListGenerated(orderId, 1);
+      renderGeneratorManualRows();
       updateGeneratorPreview();
       showToast(`Lista do Pedido #${orderId} copiada e marcada como feita.`);
     } else {
@@ -5633,6 +6429,10 @@ async function copyGeneratorText() {
 }
 
 async function sendGeneratorWhatsApp() {
+  if (!generatorItems || generatorItems.length === 0) {
+    showToast('Selecione um pedido ou adicione itens à lista.', 'error');
+    return;
+  }
   const text = document.getElementById('genAsciiPreview')?.textContent;
   if (!text) return;
   const phone = currentOrderCustomerPhone;
@@ -5643,7 +6443,9 @@ async function sendGeneratorWhatsApp() {
     currentGeneratorOrderId = null;
     currentOrderCustomerPhone = '';
     currentOrderCustomerName = '';
+    generatorItems = [];
     await markOrderListGenerated(orderId, 1);
+    renderGeneratorManualRows();
     updateGeneratorPreview();
     showToast(`WhatsApp aberto para o Pedido #${orderId} e lista marcada como feita.`);
   }
@@ -5944,14 +6746,14 @@ function onLabelCustomSizeChange() {
 
 async function loadOrdersForLabels() {
   try {
-    const res = await fetch('/api/orders');
+    const res = await fetch('/api/orders?label_generated=0');
     if (res.ok) {
       labelOrdersCache = await res.json();
     } else {
-      labelOrdersCache = state.orders || [];
+      labelOrdersCache = (state.orders || []).filter(o => Number(o.label_generated) !== 1);
     }
   } catch (_) {
-    labelOrdersCache = state.orders || [];
+    labelOrdersCache = (state.orders || []).filter(o => Number(o.label_generated) !== 1);
   }
   populateLabelOrderSelect();
 }
@@ -5961,8 +6763,22 @@ function populateLabelOrderSelect() {
   if (!sel) return;
   const currentVal = sel.value;
 
-  const orders = labelOrdersCache.length > 0 ? labelOrdersCache : (state.orders || []);
-  sel.innerHTML = '<option value="">Preenchimento manual (sem pedido)</option>' +
+  const orders = labelOrdersCache || [];
+  const count = orders.length;
+
+  const badge = document.getElementById('labelPendingCountBadge');
+  if (badge) {
+    badge.textContent = count === 0 ? 'Tudo em dia' : `${count} pendente(s)`;
+    badge.className = count === 0
+      ? 'px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/80'
+      : 'px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-700 border border-amber-200/80';
+  }
+
+  const placeholder = count === 0
+    ? 'Preenchimento manual (todos os pedidos já com etiqueta)'
+    : 'Preenchimento manual (sem pedido)';
+
+  sel.innerHTML = `<option value="">${placeholder}</option>` +
     orders.map(o => {
       const boxes = Number(o.total_boxes) || 1;
       return `<option value="${o.id}">Pedido #${o.id} - ${escapeHtml(o.customer_name)} (${boxes} cx - Despacho ${formatDate(o.dispatch_friday)})</option>`;
@@ -5976,6 +6792,16 @@ function populateLabelOrderSelect() {
 async function openLabelForOrder(orderId) {
   switchTab('tab-labels');
   await loadOrdersForLabels();
+  if (!labelOrdersCache.some(o => Number(o.id) === Number(orderId))) {
+    try {
+      const res = await fetch(`/api/orders/${orderId}`);
+      if (res.ok) {
+        const ord = await res.json();
+        labelOrdersCache.unshift(ord);
+        populateLabelOrderSelect();
+      }
+    } catch (_) {}
+  }
   const sel = document.getElementById('labelOrderSelect');
   if (sel) {
     sel.value = String(orderId);
@@ -6486,7 +7312,14 @@ function printThermalLabels() {
     return;
   }
 
+  const selectedOrderId = Number(document.getElementById('labelOrderSelect')?.value) || 0;
   saveLabelToHistory(data);
+  if (selectedOrderId) {
+    markOrderLabelGenerated(selectedOrderId, 1);
+    const sel = document.getElementById('labelOrderSelect');
+    if (sel) sel.value = '';
+    document.getElementById('labelOrderClientHint')?.classList.add('hidden');
+  }
 
   const existingFrame = document.getElementById('thermalPrintFrame');
   if (existingFrame) existingFrame.remove();
@@ -6601,7 +7434,14 @@ function downloadZplLabel() {
     return;
   }
 
+  const selectedOrderId = Number(document.getElementById('labelOrderSelect')?.value) || 0;
   saveLabelToHistory(data);
+  if (selectedOrderId) {
+    markOrderLabelGenerated(selectedOrderId, 1);
+    const sel = document.getElementById('labelOrderSelect');
+    if (sel) sel.value = '';
+    document.getElementById('labelOrderClientHint')?.classList.add('hidden');
+  }
   const zpl = generateZplCode(data);
   const safeName = data.recipient.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 32) || 'etiqueta';
 
