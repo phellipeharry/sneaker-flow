@@ -173,6 +173,18 @@ function hideAuthOverlay() {
 async function checkAuthAndBoot(options = {}) {
   try {
     const res = await fetch('/api/auth/status');
+    if (!res.ok) {
+      state.authProfiles = [];
+      state.currentUser = null;
+      updateHeaderUserBadge();
+      showAuthOverlay();
+      const errBox = document.getElementById('authLoginError');
+      if (errBox) {
+        errBox.textContent = 'O servidor antigo ainda está em execução na porta 3000. Feche a janela anterior e reabra pelo iniciar.bat.';
+        errBox.classList.remove('hidden');
+      }
+      return;
+    }
     const data = await res.json();
     state.authProfiles = data.profiles || [];
     state.currentUser = data.authenticated ? data.user : null;

@@ -20,6 +20,7 @@ const {
   hashPassword,
   verifyPassword,
   getAuthSecret,
+  ensureDefaultUsers,
   generateUniqueBarcodeForPhoto,
   backfillVariationBarcodes,
   applyStockMovement,
@@ -242,6 +243,7 @@ const server = http.createServer(async (req, res) => {
     const currentUser = getSessionUser(req);
 
     if (pathname === '/api/auth/status' && method === 'GET') {
+      ensureDefaultUsers();
       const profiles = db.prepare('SELECT id, username, display_name, role FROM users ORDER BY id ASC').all();
       return sendJSON(res, 200, {
         authenticated: Boolean(currentUser),
