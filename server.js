@@ -1,4 +1,5 @@
 const http = require('node:http');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -15,7 +16,14 @@ const {
   restoreDatabase,
   getOrderPaymentSummary,
   recordOrderPayment,
-  deleteOrderPayment
+  deleteOrderPayment,
+  hashPassword,
+  verifyPassword,
+  getAuthSecret,
+  generateUniqueBarcodeForPhoto,
+  backfillVariationBarcodes,
+  applyStockMovement,
+  applyOrderDispatchStockDeduction
 } = require('./src/db.js');
 const { buildTreeSummary, formatCurrency } = require('./src/listGenerator.js');
 
@@ -69,14 +77,75 @@ function parseBody(req) {
 }
 
 // Helper to send JSON response
-function sendJSON(res, statusCode, data) {
+function sendJSON(res, statusCode, data, extraHeaders = {}) {
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type'
+    'Access-Control-Allow-Headers': 'Content-Type',
+    ...extraHeaders
   });
   res.end(JSON.stringify(data));
+}
+
+function parseCookies(req) {
+  const header = req.headers.cookie;
+  const cookies = {};
+  if (!header) return cookies;
+  header.split(';').forEach(part => {
+    const idx = part.indexOf('=');
+    if (idx === -1) return;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      try { cookies[key] = decodeURIComponent(val); } catch { cookies[key] = val; }
+    }
+  });
+  return cookies;
+}
+
+function createSessionToken(user) {
+  const payload = {
+    uid: user.id,
+    iat: Date.now(),
+    exp: Date.now() + (30 * 24 * 60 * 60 * 1000)
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', getAuthSecret()).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+function verifySessionToken(token) {
+  if (!token || !String(token).includes('.')) return null;
+  const parts = String(token).split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  if (!encoded || !sig) return null;
+  try {
+    const expectedSig = crypto.createHmac('sha256', getAuthSecret()).update(encoded).digest('base64url');
+    const sigBuf = Buffer.from(sig, 'utf8');
+    const expectedBuf = Buffer.from(expectedSig, 'utf8');
+    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+      return null;
+    }
+    const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+    if (!payload || !payload.uid || (payload.exp && Date.now() > payload.exp)) {
+      return null;
+    }
+    const user = db.prepare('SELECT id, username, display_name, role, created_at FROM users WHERE id = ?').get(Number(payload.uid));
+    return user || null;
+  } catch {
+    return null;
+  }
+}
+
+function getSessionUser(req) {
+  const cookies = parseCookies(req);
+  return verifySessionToken(cookies.sf_session);
+}
+
+function buildSessionCookieHeader(token, maxAgeSeconds = 2592000) {
+  return `sf_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}`;
 }
 
 // Helper to send errors
@@ -168,6 +237,155 @@ const server = http.createServer(async (req, res) => {
 
   try {
     // ==========================================
+    // AUTHENTICATION & USER PROFILES
+    // ==========================================
+    const currentUser = getSessionUser(req);
+
+    if (pathname === '/api/auth/status' && method === 'GET') {
+      const profiles = db.prepare('SELECT id, username, display_name, role FROM users ORDER BY id ASC').all();
+      return sendJSON(res, 200, {
+        authenticated: Boolean(currentUser),
+        user: currentUser,
+        profiles
+      });
+    }
+
+    if (pathname === '/api/auth/login' && method === 'POST') {
+      const body = await parseBody(req);
+      const password = String(body.password || '');
+      let user = null;
+      if (body.user_id) {
+        user = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(body.user_id));
+      } else if (body.username) {
+        user = db.prepare('SELECT * FROM users WHERE LOWER(username) = LOWER(?)').get(String(body.username).trim());
+      }
+
+      if (!user || !verifyPassword(password, user.password_hash)) {
+        return sendError(res, 401, 'Perfil ou senha inválidos.');
+      }
+
+      const safeUser = {
+        id: user.id,
+        username: user.username,
+        display_name: user.display_name,
+        role: user.role
+      };
+      const token = createSessionToken(safeUser);
+      return sendJSON(res, 200, { success: true, user: safeUser }, {
+        'Set-Cookie': buildSessionCookieHeader(token)
+      });
+    }
+
+    if (pathname === '/api/auth/logout' && method === 'POST') {
+      return sendJSON(res, 200, { success: true }, {
+        'Set-Cookie': buildSessionCookieHeader('', 0)
+      });
+    }
+
+    // Require active session for all other /api/* endpoints
+    if (pathname.startsWith('/api/') && !currentUser) {
+      return sendError(res, 401, 'Sessão expirada ou não autenticada. Faça login para continuar.');
+    }
+
+    // User Profiles CRUD
+    if (pathname === '/api/users' && method === 'GET') {
+      const users = db.prepare(`
+        SELECT u.id, u.username, u.display_name, u.role, u.created_at,
+               (SELECT COUNT(*) FROM orders o WHERE o.user_id = u.id) AS orders_count
+        FROM users u
+        ORDER BY u.id ASC
+      `).all();
+      return sendJSON(res, 200, users);
+    }
+
+    if (pathname === '/api/users' && method === 'POST') {
+      const body = await parseBody(req);
+      const displayName = String(body.display_name || '').trim();
+      const username = String(body.username || displayName)
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]/g, '');
+      const password = String(body.password || '');
+
+      if (!displayName || !username) {
+        return sendError(res, 400, 'Nome do perfil e usuário são obrigatórios.');
+      }
+      if (password.length < 4) {
+        return sendError(res, 400, 'A senha deve ter pelo menos 4 caracteres.');
+      }
+      const existing = db.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?)').get(username);
+      if (existing) {
+        return sendError(res, 400, 'Já existe um perfil com este identificador de login.');
+      }
+      const role = body.role === 'admin' ? 'admin' : 'operador';
+      const result = db.prepare(`
+        INSERT INTO users (username, display_name, password_hash, role)
+        VALUES (?, ?, ?, ?)
+      `).run(username, displayName, hashPassword(password), role);
+
+      const created = db.prepare('SELECT id, username, display_name, role, created_at FROM users WHERE id = ?').get(result.lastInsertRowid);
+      return sendJSON(res, 201, { ...created, orders_count: 0 });
+    }
+
+    const userIdMatch = pathname.match(/^\/api\/users\/(\d+)$/);
+    if (userIdMatch) {
+      const targetUserId = Number(userIdMatch[1]);
+      if (method === 'PUT') {
+        const existing = db.prepare('SELECT * FROM users WHERE id = ?').get(targetUserId);
+        if (!existing) return sendError(res, 404, 'Perfil não encontrado.');
+        const body = await parseBody(req);
+        const displayName = body.display_name !== undefined ? String(body.display_name).trim() : existing.display_name;
+        const username = body.username !== undefined
+          ? String(body.username).trim().toLowerCase().replace(/[^a-z0-9._-]/g, '')
+          : existing.username;
+        if (!displayName || !username) {
+          return sendError(res, 400, 'Nome e identificador de login são obrigatórios.');
+        }
+        const collision = db.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?) AND id != ?').get(username, targetUserId);
+        if (collision) {
+          return sendError(res, 400, 'Este identificador de login já está em uso.');
+        }
+        const role = body.role === 'admin' || body.role === 'operador' ? body.role : existing.role;
+        let nextHash = existing.password_hash;
+        if (body.password !== undefined && String(body.password).length > 0) {
+          if (String(body.password).length < 4) {
+            return sendError(res, 400, 'A nova senha deve ter pelo menos 4 caracteres.');
+          }
+          nextHash = hashPassword(String(body.password));
+        }
+
+        db.prepare(`
+          UPDATE users
+          SET display_name = ?, username = ?, role = ?, password_hash = ?
+          WHERE id = ?
+        `).run(displayName, username, role, nextHash, targetUserId);
+
+        const updated = db.prepare(`
+          SELECT u.id, u.username, u.display_name, u.role, u.created_at,
+                 (SELECT COUNT(*) FROM orders o WHERE o.user_id = u.id) AS orders_count
+          FROM users u WHERE u.id = ?
+        `).get(targetUserId);
+        return sendJSON(res, 200, updated);
+      }
+
+      if (method === 'DELETE') {
+        if (targetUserId === currentUser.id) {
+          return sendError(res, 400, 'Você não pode excluir o perfil que está logado no momento.');
+        }
+        const totalUsers = db.prepare('SELECT COUNT(*) AS count FROM users').get()?.count || 0;
+        if (totalUsers <= 1) {
+          return sendError(res, 400, 'O sistema precisa manter pelo menos 1 perfil ativo.');
+        }
+        const ordCount = db.prepare('SELECT COUNT(*) AS count FROM orders WHERE user_id = ?').get(targetUserId)?.count || 0;
+        if (ordCount > 0) {
+          return sendError(res, 400, `Este perfil possui ${ordCount} pedido(s) vinculado(s) e não pode ser excluído.`);
+        }
+        db.prepare('DELETE FROM users WHERE id = ?').run(targetUserId);
+        return sendJSON(res, 200, { success: true });
+      }
+    }
+
+    // ==========================================
     // API ROUTES
     // ==========================================
 
@@ -220,9 +438,9 @@ const server = http.createServer(async (req, res) => {
           COALESCE(SUM(total_profit), 0) AS total_profit,
           COUNT(*) AS total_orders
         FROM orders o
-        WHERE 1=1 ${dateFilter}
+        WHERE o.user_id = ? ${dateFilter}
       `;
-      const periodSummary = db.prepare(summaryQuery).get(...params);
+      const periodSummary = db.prepare(summaryQuery).get(currentUser.id);
 
       const totalRevenue = periodSummary.total_revenue || 0;
       const totalProfit = periodSummary.total_profit || 0;
@@ -238,9 +456,9 @@ const server = http.createServer(async (req, res) => {
           MIN(order_date) AS min_order_date,
           MAX(order_date) AS max_order_date
         FROM orders o
-        WHERE 1=1 ${dateFilter}
+        WHERE o.user_id = ? ${dateFilter}
       `;
-      const activity = db.prepare(activityQuery).get(...params);
+      const activity = db.prepare(activityQuery).get(currentUser.id);
 
       let avgWeeklyProfit = 0;
       let avgMonthlyProfit = 0;
@@ -273,12 +491,12 @@ const server = http.createServer(async (req, res) => {
           COALESCE(SUM(total_boxes), 0) AS boxes,
           COALESCE(SUM(CASE WHEN is_paid = 1 THEN total_amount ELSE 0 END), 0) AS paid_revenue
         FROM orders o
-        WHERE 1=1 ${dateFilter}
+        WHERE o.user_id = ? ${dateFilter}
         GROUP BY dispatch_friday
         ORDER BY dispatch_friday DESC
         LIMIT 10
       `;
-      const weeklyBreakdown = db.prepare(weeklyBreakdownQuery).all(...params);
+      const weeklyBreakdown = db.prepare(weeklyBreakdownQuery).all(currentUser.id);
 
       // Monthly breakdown
       const monthlyBreakdownQuery = `
@@ -290,12 +508,12 @@ const server = http.createServer(async (req, res) => {
           COALESCE(SUM(total_profit), 0) AS profit,
           COALESCE(SUM(total_boxes), 0) AS boxes
         FROM orders o
-        WHERE 1=1 ${dateFilter}
+        WHERE o.user_id = ? ${dateFilter}
         GROUP BY month_code
         ORDER BY month_code DESC
         LIMIT 12
       `;
-      const monthlyBreakdown = db.prepare(monthlyBreakdownQuery).all(...params);
+      const monthlyBreakdown = db.prepare(monthlyBreakdownQuery).all(currentUser.id);
 
       // Global Total Receivable (All Unpaid Orders across all time minus partial payments)
       const receivableQuery = `
@@ -303,9 +521,9 @@ const server = http.createServer(async (req, res) => {
           COALESCE(SUM(MAX(0, o.total_amount - COALESCE((SELECT SUM(amount) FROM order_payments WHERE order_id = o.id), 0))), 0) AS total_receivable,
           COUNT(*) AS unpaid_orders_count
         FROM orders o
-        WHERE o.is_paid = 0
+        WHERE o.is_paid = 0 AND o.user_id = ?
       `;
-      const receivableSummary = db.prepare(receivableQuery).get();
+      const receivableSummary = db.prepare(receivableQuery).get(currentUser.id);
 
       // Debtors List (Customers who owe money minus partial payments)
       const debtorsQuery = `
@@ -319,12 +537,12 @@ const server = http.createServer(async (req, res) => {
           GROUP_CONCAT(o.dispatch_friday) AS pending_dates
         FROM orders o
         JOIN contacts c ON o.customer_id = c.id
-        WHERE o.is_paid = 0
+        WHERE o.is_paid = 0 AND o.user_id = ?
         GROUP BY c.id
         HAVING total_debt > 0
         ORDER BY total_debt DESC
       `;
-      const debtors = db.prepare(debtorsQuery).all();
+      const debtors = db.prepare(debtorsQuery).all(currentUser.id);
 
       // Top Selling Models with Profit
       const topModelsQuery = `
@@ -336,12 +554,12 @@ const server = http.createServer(async (req, res) => {
           SUM(oi.total_price - (COALESCE(oi.total_pairs, oi.quantity * 12) * oi.cost_price)) AS total_profit
         FROM order_items oi
         JOIN orders o ON oi.order_id = o.id
-        WHERE 1=1 ${dateFilter}
+        WHERE o.user_id = ? ${dateFilter}
         GROUP BY oi.model_name
         ORDER BY total_boxes DESC
         LIMIT 5
       `;
-      const topModels = db.prepare(topModelsQuery).all(...params);
+      const topModels = db.prepare(topModelsQuery).all(currentUser.id);
 
       // Sales Trend (last 14 days) with profit
       const trendQuery = `
@@ -352,11 +570,11 @@ const server = http.createServer(async (req, res) => {
           SUM(total_profit) AS daily_profit,
           SUM(total_boxes) AS daily_boxes
         FROM orders
-        WHERE order_date >= date('now', 'localtime', '-14 days')
+        WHERE user_id = ? AND order_date >= date('now', 'localtime', '-14 days')
         GROUP BY order_date
         ORDER BY order_date ASC
       `;
-      const salesTrend = db.prepare(trendQuery).all();
+      const salesTrend = db.prepare(trendQuery).all(currentUser.id);
 
       // Recent Orders with dispatch and payment status
       const recentOrdersQuery = `
@@ -375,10 +593,11 @@ const server = http.createServer(async (req, res) => {
           COALESCE((SELECT SUM(amount) FROM order_payments WHERE order_id = o.id), 0) AS paid_amount
         FROM orders o
         JOIN contacts c ON o.customer_id = c.id
+        WHERE o.user_id = ?
         ORDER BY o.id DESC
         LIMIT 10
       `;
-      const recentOrders = db.prepare(recentOrdersQuery).all();
+      const recentOrders = db.prepare(recentOrdersQuery).all(currentUser.id);
 
       return sendJSON(res, 200, {
         period,
@@ -504,8 +723,8 @@ const server = http.createServer(async (req, res) => {
               COALESCE(SUM(CASE WHEN is_paid = 0 THEN MAX(0, total_amount - COALESCE((SELECT SUM(amount) FROM order_payments WHERE order_id = orders.id), 0)) ELSE 0 END), 0) AS total_debt,
               COUNT(*) AS total_orders
             FROM orders
-            WHERE customer_id = ?
-          `).get(c.id);
+            WHERE customer_id = ? AND user_id = ?
+          `).get(c.id, currentUser.id);
           return { ...c, ...stats };
         } else if (c.type === 'fornecedor') {
           // Fornecedor: count models supplied
@@ -618,9 +837,9 @@ const server = http.createServer(async (req, res) => {
           const rawOrders = db.prepare(`
             SELECT *
             FROM orders
-            WHERE customer_id = ?
+            WHERE customer_id = ? AND user_id = ?
             ORDER BY dispatch_friday DESC, id DESC
-          `).all(contactId);
+          `).all(contactId, currentUser.id);
 
           const orders = rawOrders.map(ord => enrichOrderDetails(ord, false));
           const summary = orders.reduce((acc, ord) => {
@@ -837,14 +1056,18 @@ const server = http.createServer(async (req, res) => {
           const costPrice = (v.cost_price !== undefined && v.cost_price !== '' && v.cost_price !== null && !isNaN(Number(v.cost_price)))
             ? Number(v.cost_price)
             : null;
-          insertVar.run(modelId, color || 'Padrão', v.cut_type || 'baixa', photoUrl, isPrimary, costPrice);
+          const insertedPhoto = insertVar.run(modelId, color || 'Padrão', v.cut_type || 'baixa', photoUrl, isPrimary, costPrice);
+          const pId = insertedPhoto.lastInsertRowid;
+          db.prepare('UPDATE model_photos SET barcode = ? WHERE id = ?').run(generateUniqueBarcodeForPhoto(pId), pId);
         });
       } else if (body.photo_url) {
         // Legacy single initial photo support
-        db.prepare(`
+        const insertedPhoto = db.prepare(`
           INSERT INTO model_photos (model_id, color, cut_type, url, is_primary, cost_price)
           VALUES (?, ?, ?, ?, 1, NULL)
         `).run(modelId, body.photo_color || 'Padrão', body.photo_cut || 'baixa', body.photo_url);
+        const pId = insertedPhoto.lastInsertRowid;
+        db.prepare('UPDATE model_photos SET barcode = ? WHERE id = ?').run(generateUniqueBarcodeForPhoto(pId), pId);
       }
 
       const created = db.prepare('SELECT * FROM models WHERE id = ?').get(modelId);
@@ -938,7 +1161,16 @@ const server = http.createServer(async (req, res) => {
         VALUES (?, ?, ?, ?, ?, ?)
       `).run(modelId, color, cutType, photoUrl, isPrimary, costPrice);
 
-      const createdVar = db.prepare('SELECT * FROM model_photos WHERE id = ?').get(result.lastInsertRowid);
+      const newPhotoId = result.lastInsertRowid;
+      let customBarcode = body.barcode !== undefined ? String(body.barcode).trim().toUpperCase() : '';
+      if (customBarcode) {
+        const collision = db.prepare('SELECT id FROM model_photos WHERE UPPER(barcode) = ?').get(customBarcode);
+        if (collision) customBarcode = '';
+      }
+      db.prepare('UPDATE model_photos SET barcode = ? WHERE id = ?')
+        .run(customBarcode || generateUniqueBarcodeForPhoto(newPhotoId), newPhotoId);
+
+      const createdVar = db.prepare('SELECT * FROM model_photos WHERE id = ?').get(newPhotoId);
       return sendJSON(res, 201, createdVar);
     }
 
@@ -1065,11 +1297,26 @@ const server = http.createServer(async (req, res) => {
           ? ((body.cost_price !== '' && body.cost_price !== null && !isNaN(Number(body.cost_price))) ? Number(body.cost_price) : null)
           : current.cost_price;
 
+        let nextBarcode = current.barcode;
+        if (body.barcode !== undefined) {
+          const cleanCode = String(body.barcode || '').trim().toUpperCase();
+          if (cleanCode) {
+            const collision = db.prepare('SELECT id FROM model_photos WHERE UPPER(barcode) = ? AND id != ?').get(cleanCode, photoId);
+            if (collision) {
+              return sendError(res, 400, 'Este código de barras já está vinculado a outra variação.');
+            }
+            nextBarcode = cleanCode;
+          }
+        }
+        if (!nextBarcode) {
+          nextBarcode = generateUniqueBarcodeForPhoto(photoId);
+        }
+
         db.prepare(`
           UPDATE model_photos
-          SET color = ?, cut_type = ?, url = ?, is_primary = ?, cost_price = ?
+          SET color = ?, cut_type = ?, url = ?, is_primary = ?, cost_price = ?, barcode = ?
           WHERE id = ?
-        `).run(color, cutType, photoUrl, isPrimary, costPrice, photoId);
+        `).run(color, cutType, photoUrl, isPrimary, costPrice, nextBarcode, photoId);
 
         const updated = db.prepare('SELECT * FROM model_photos WHERE id = ?').get(photoId);
         return sendJSON(res, 200, updated);
@@ -1078,6 +1325,184 @@ const server = http.createServer(async (req, res) => {
         db.prepare('DELETE FROM model_photos WHERE id = ?').run(photoId);
         return sendJSON(res, 200, { success: true });
       }
+    }
+
+    // ==========================================
+    // 3.5 ESTOQUE & CÓDIGOS DE BARRAS
+    // ==========================================
+    if (pathname === '/api/stock' && method === 'GET') {
+      backfillVariationBarcodes();
+      const search = String(parsedUrl.query.search || '').trim().toLowerCase();
+      const category = normalizeModelCategory(parsedUrl.query.category);
+      const stockFilter = String(parsedUrl.query.stock_filter || 'all').trim();
+
+      let sql = `
+        SELECT
+          mp.id AS photo_id,
+          mp.model_id,
+          m.name AS model_name,
+          m.brand,
+          m.category,
+          COALESCE(m.pairs_per_grade, 12) AS pairs_per_grade,
+          COALESCE(m.is_special_grade, 0) AS is_special_grade,
+          m.special_grade_notes,
+          m.last_purchase_price,
+          mp.color,
+          mp.cut_type,
+          mp.url,
+          mp.is_primary,
+          mp.cost_price,
+          mp.barcode,
+          COALESCE(mp.stock_boxes, 0) AS stock_boxes,
+          (COALESCE(mp.stock_boxes, 0) * COALESCE(m.pairs_per_grade, 12)) AS total_pairs
+        FROM model_photos mp
+        JOIN models m ON mp.model_id = m.id
+        WHERE 1=1
+      `;
+      const params = [];
+
+      if (category) {
+        sql += ' AND m.category = ?';
+        params.push(category);
+      }
+      if (stockFilter === 'in_stock') {
+        sql += ' AND COALESCE(mp.stock_boxes, 0) > 0';
+      } else if (stockFilter === 'zero') {
+        sql += ' AND COALESCE(mp.stock_boxes, 0) <= 0';
+      }
+      if (search) {
+        sql += ' AND (LOWER(m.name) LIKE ? OR LOWER(COALESCE(m.brand, \'\')) LIKE ? OR LOWER(COALESCE(mp.color, \'\')) LIKE ? OR LOWER(COALESCE(mp.barcode, \'\')) LIKE ?)';
+        const like = `%${search}%`;
+        params.push(like, like, like, like);
+      }
+      sql += ' ORDER BY m.name ASC, mp.is_primary DESC, mp.color ASC, mp.id ASC';
+
+      const items = db.prepare(sql).all(...params);
+      const totalsRow = db.prepare(`
+        SELECT
+          COUNT(*) AS total_variations,
+          COALESCE(SUM(COALESCE(mp.stock_boxes, 0)), 0) AS total_boxes,
+          COALESCE(SUM(COALESCE(mp.stock_boxes, 0) * COALESCE(m.pairs_per_grade, 12)), 0) AS total_pairs,
+          COALESCE(SUM(CASE WHEN COALESCE(mp.stock_boxes, 0) <= 0 THEN 1 ELSE 0 END), 0) AS zero_stock_count
+        FROM model_photos mp
+        JOIN models m ON mp.model_id = m.id
+      `).get();
+
+      const autoDeduct = db.prepare("SELECT value FROM settings WHERE key = 'auto_deduct_stock_on_dispatch'").get()?.value === '1';
+
+      const movements = db.prepare(`
+        SELECT
+          sm.*,
+          mp.color,
+          mp.barcode,
+          mp.cut_type,
+          m.name AS model_name,
+          m.brand AS model_brand,
+          u.display_name AS user_name
+        FROM stock_movements sm
+        LEFT JOIN model_photos mp ON sm.photo_id = mp.id
+        LEFT JOIN models m ON sm.model_id = m.id
+        LEFT JOIN users u ON sm.user_id = u.id
+        ORDER BY sm.id DESC
+        LIMIT 30
+      `).all();
+
+      return sendJSON(res, 200, {
+        summary: {
+          ...totalsRow,
+          auto_deduct_stock_on_dispatch: autoDeduct
+        },
+        items,
+        movements
+      });
+    }
+
+    const stockScanMatch = pathname.match(/^\/api\/stock\/scan\/(.+)$/);
+    if (stockScanMatch && method === 'GET') {
+      backfillVariationBarcodes();
+      const code = decodeURIComponent(stockScanMatch[1] || '').trim().toUpperCase();
+      if (!code) {
+        return sendError(res, 400, 'Código de barras não informado.');
+      }
+      const item = db.prepare(`
+        SELECT
+          mp.id AS photo_id,
+          mp.model_id,
+          m.name AS model_name,
+          m.brand,
+          m.category,
+          COALESCE(m.pairs_per_grade, 12) AS pairs_per_grade,
+          COALESCE(m.is_special_grade, 0) AS is_special_grade,
+          m.special_grade_notes,
+          mp.color,
+          mp.cut_type,
+          mp.url,
+          mp.barcode,
+          COALESCE(mp.stock_boxes, 0) AS stock_boxes
+        FROM model_photos mp
+        JOIN models m ON mp.model_id = m.id
+        WHERE UPPER(TRIM(mp.barcode)) = ?
+        LIMIT 1
+      `).get(code);
+
+      if (!item) {
+        return sendError(res, 404, `Nenhum produto encontrado com o código "${code}".`);
+      }
+      return sendJSON(res, 200, item);
+    }
+
+    if (pathname === '/api/stock/movements' && method === 'POST') {
+      const body = await parseBody(req);
+      let targetPhotoId = body.photo_id ? Number(body.photo_id) : null;
+      if (!targetPhotoId && body.barcode) {
+        const cleanCode = String(body.barcode).trim().toUpperCase();
+        const found = db.prepare('SELECT id FROM model_photos WHERE UPPER(TRIM(barcode)) = ?').get(cleanCode);
+        if (!found) {
+          return sendError(res, 404, `Código de barras "${cleanCode}" não encontrado no catálogo.`);
+        }
+        targetPhotoId = found.id;
+      }
+      if (!targetPhotoId) {
+        return sendError(res, 400, 'Informe o produto ou leia um código de barras válido.');
+      }
+      const movementType = ['entrada', 'saida', 'ajuste'].includes(body.movement_type) ? body.movement_type : 'entrada';
+      const qty = body.quantity_boxes !== undefined ? Number(body.quantity_boxes) : 1;
+
+      try {
+        const result = applyStockMovement({
+          photoId: targetPhotoId,
+          movementType,
+          quantityBoxes: qty,
+          userId: currentUser.id,
+          notes: body.notes ? String(body.notes).trim() : ''
+        });
+        return sendJSON(res, 201, { success: true, ...result });
+      } catch (err) {
+        return sendError(res, 400, err.message || 'Erro ao movimentar estoque.');
+      }
+    }
+
+    const stockBarcodeMatch = pathname.match(/^\/api\/stock\/barcode\/(\d+)$/);
+    if (stockBarcodeMatch && method === 'PUT') {
+      const photoId = Number(stockBarcodeMatch[1]);
+      const current = db.prepare('SELECT * FROM model_photos WHERE id = ?').get(photoId);
+      if (!current) return sendError(res, 404, 'Variação não encontrada.');
+      const body = await parseBody(req);
+      let nextBarcode = '';
+      if (body.auto) {
+        nextBarcode = generateUniqueBarcodeForPhoto(photoId);
+      } else {
+        nextBarcode = String(body.barcode || '').trim().toUpperCase().replace(/\s+/g, '');
+        if (!nextBarcode) {
+          return sendError(res, 400, 'Código de barras inválido.');
+        }
+        const collision = db.prepare('SELECT id FROM model_photos WHERE UPPER(TRIM(barcode)) = ? AND id != ?').get(nextBarcode, photoId);
+        if (collision) {
+          return sendError(res, 400, 'Este código de barras já pertence a outra variação.');
+        }
+      }
+      db.prepare('UPDATE model_photos SET barcode = ? WHERE id = ?').run(nextBarcode, photoId);
+      return sendJSON(res, 200, { success: true, photo_id: photoId, barcode: nextBarcode });
     }
 
     // 4. Orders & Dispatch
@@ -1097,9 +1522,9 @@ const server = http.createServer(async (req, res) => {
           c.photo_url AS customer_photo
         FROM orders o
         JOIN contacts c ON o.customer_id = c.id
-        WHERE 1=1
+        WHERE o.user_id = ?
       `;
-      const params = [];
+      const params = [currentUser.id];
 
       if (friday) {
         sql += ' AND o.dispatch_friday = ?';
@@ -1141,8 +1566,8 @@ const server = http.createServer(async (req, res) => {
         SELECT o.*, c.name AS customer_name, c.phone AS customer_phone
         FROM orders o
         JOIN contacts c ON o.customer_id = c.id
-        WHERE o.id = ?
-      `).get(orderId);
+        WHERE o.id = ? AND o.user_id = ?
+      `).get(orderId, currentUser.id);
 
       if (!order) {
         return sendError(res, 404, 'Pedido não encontrado');
@@ -1237,12 +1662,13 @@ const server = http.createServer(async (req, res) => {
       const totalProfit = finalTotalAmount - totalCost;
 
       const insertOrder = db.prepare(`
-        INSERT INTO orders (customer_id, dispatch_friday, order_date, total_amount, total_boxes, total_pairs, is_paid, is_dispatched, total_cost, total_profit, notes, discount)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO orders (customer_id, user_id, dispatch_friday, order_date, total_amount, total_boxes, total_pairs, is_paid, is_dispatched, total_cost, total_profit, notes, discount)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
 
       const resOrd = insertOrder.run(
         Number(body.customer_id),
+        currentUser.id,
         dispatchFriday,
         orderDate,
         finalTotalAmount,
@@ -1292,10 +1718,13 @@ const server = http.createServer(async (req, res) => {
       }
 
       const created = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
+      if (created && created.is_dispatched === 1) {
+        applyOrderDispatchStockDeduction(orderId, currentUser.id);
+      }
       const items = db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(orderId);
       const paySummary = getOrderPaymentSummary(orderId);
       return sendJSON(res, 201, {
-        ...created,
+        ...db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId),
         paid_amount: paySummary ? paySummary.paid_amount : (created.is_paid === 1 ? created.total_amount : 0),
         remaining_amount: paySummary ? paySummary.remaining_amount : (created.is_paid === 1 ? 0 : created.total_amount),
         payment_status: paySummary ? paySummary.status : (created.is_paid === 1 ? 'paid' : 'unpaid'),
@@ -1307,6 +1736,10 @@ const server = http.createServer(async (req, res) => {
     // Update / Edit Order
     if (singleOrderMatch && method === 'PUT') {
       const orderId = Number(singleOrderMatch[1]);
+      const ownedOrder = db.prepare('SELECT id FROM orders WHERE id = ? AND user_id = ?').get(orderId, currentUser.id);
+      if (!ownedOrder) {
+        return sendError(res, 404, 'Pedido não encontrado');
+      }
       const body = await parseBody(req);
       if (!body.customer_id) {
         return sendError(res, 400, 'Cliente é obrigatório');
@@ -1453,6 +1886,10 @@ const server = http.createServer(async (req, res) => {
         }
       }
 
+      if (isDispatched === 1) {
+        applyOrderDispatchStockDeduction(orderId, currentUser.id);
+      }
+
       const updated = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
       const updatedItems = db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(orderId);
       const paySummary = getOrderPaymentSummary(orderId);
@@ -1471,12 +1908,12 @@ const server = http.createServer(async (req, res) => {
     const togglePaidMatch = pathname.match(/^\/api\/orders\/(\d+)\/toggle-paid$/);
     if (togglePaidMatch && method === 'PATCH') {
       const orderId = Number(togglePaidMatch[1]);
-      const current = db.prepare('SELECT is_paid FROM orders WHERE id = ?').get(orderId);
+      const current = db.prepare('SELECT is_paid FROM orders WHERE id = ? AND user_id = ?').get(orderId, currentUser.id);
       if (!current) {
         return sendError(res, 404, 'Pedido não encontrado');
       }
       const newStatus = current.is_paid === 1 ? 0 : 1;
-      db.prepare('UPDATE orders SET is_paid = ? WHERE id = ?').run(newStatus, orderId);
+      db.prepare('UPDATE orders SET is_paid = ? WHERE id = ? AND user_id = ?').run(newStatus, orderId, currentUser.id);
       if (newStatus === 0) {
         db.prepare('DELETE FROM order_payments WHERE order_id = ?').run(orderId);
       }
@@ -1487,6 +1924,8 @@ const server = http.createServer(async (req, res) => {
     const orderPaymentsMatch = pathname.match(/^\/api\/orders\/(\d+)\/payments$/);
     if (orderPaymentsMatch) {
       const orderId = Number(orderPaymentsMatch[1]);
+      const owned = db.prepare('SELECT id FROM orders WHERE id = ? AND user_id = ?').get(orderId, currentUser.id);
+      if (!owned) return sendError(res, 404, 'Pedido não encontrado');
       if (method === 'GET') {
         const summary = getOrderPaymentSummary(orderId);
         if (!summary) return sendError(res, 404, 'Pedido não encontrado');
@@ -1519,6 +1958,13 @@ const server = http.createServer(async (req, res) => {
     const singlePaymentDeleteMatch = pathname.match(/^\/api\/payments\/(\d+)$/);
     if (singlePaymentDeleteMatch && method === 'DELETE') {
       const paymentId = Number(singlePaymentDeleteMatch[1]);
+      const ownedPay = db.prepare(`
+        SELECT op.id
+        FROM order_payments op
+        JOIN orders o ON op.order_id = o.id
+        WHERE op.id = ? AND o.user_id = ?
+      `).get(paymentId, currentUser.id);
+      if (!ownedPay) return sendError(res, 404, 'Pagamento não encontrado');
       const summary = deleteOrderPayment(paymentId);
       if (!summary) return sendError(res, 404, 'Pagamento não encontrado');
       return sendJSON(res, 200, { success: true, summary });
@@ -1528,13 +1974,17 @@ const server = http.createServer(async (req, res) => {
     const toggleDispatchedMatch = pathname.match(/^\/api\/orders\/(\d+)\/toggle-dispatched$/);
     if (toggleDispatchedMatch && method === 'PATCH') {
       const orderId = Number(toggleDispatchedMatch[1]);
-      const current = db.prepare('SELECT is_dispatched FROM orders WHERE id = ?').get(orderId);
+      const current = db.prepare('SELECT is_dispatched FROM orders WHERE id = ? AND user_id = ?').get(orderId, currentUser.id);
       if (!current) {
         return sendError(res, 404, 'Pedido não encontrado');
       }
       const newStatus = current.is_dispatched === 1 ? 0 : 1;
-      db.prepare('UPDATE orders SET is_dispatched = ? WHERE id = ?').run(newStatus, orderId);
-      return sendJSON(res, 200, { success: true, is_dispatched: newStatus });
+      db.prepare('UPDATE orders SET is_dispatched = ? WHERE id = ? AND user_id = ?').run(newStatus, orderId, currentUser.id);
+      let stockDeduction = null;
+      if (newStatus === 1) {
+        stockDeduction = applyOrderDispatchStockDeduction(orderId, currentUser.id);
+      }
+      return sendJSON(res, 200, { success: true, is_dispatched: newStatus, stock_deduction: stockDeduction });
     }
 
     // Update or Toggle List / Zebra Label Generated Status
@@ -1542,7 +1992,7 @@ const server = http.createServer(async (req, res) => {
     if (flagStatusMatch && method === 'PATCH') {
       const orderId = Number(flagStatusMatch[1]);
       const col = flagStatusMatch[2] === 'label-status' ? 'label_generated' : 'list_generated';
-      const current = db.prepare(`SELECT COALESCE(${col}, 0) AS val FROM orders WHERE id = ?`).get(orderId);
+      const current = db.prepare(`SELECT COALESCE(${col}, 0) AS val FROM orders WHERE id = ? AND user_id = ?`).get(orderId, currentUser.id);
       if (!current) {
         return sendError(res, 404, 'Pedido não encontrado');
       }
@@ -1551,14 +2001,15 @@ const server = http.createServer(async (req, res) => {
       const newStatus = explicitVal !== undefined
         ? (Number(explicitVal) ? 1 : 0)
         : (current.val === 1 ? 0 : 1);
-      db.prepare(`UPDATE orders SET ${col} = ? WHERE id = ?`).run(newStatus, orderId);
+      db.prepare(`UPDATE orders SET ${col} = ? WHERE id = ? AND user_id = ?`).run(newStatus, orderId, currentUser.id);
       return sendJSON(res, 200, { success: true, id: orderId, [col]: newStatus });
     }
 
     // Delete order
     if (singleOrderMatch && method === 'DELETE') {
       const orderId = Number(singleOrderMatch[1]);
-      db.prepare('DELETE FROM orders WHERE id = ?').run(orderId);
+      const delRes = db.prepare('DELETE FROM orders WHERE id = ? AND user_id = ?').run(orderId, currentUser.id);
+      if (!delRes.changes) return sendError(res, 404, 'Pedido não encontrado');
       return sendJSON(res, 200, { success: true });
     }
 
@@ -1570,8 +2021,8 @@ const server = http.createServer(async (req, res) => {
         SELECT o.*, c.name AS customer_name, c.phone AS customer_phone
         FROM orders o
         JOIN contacts c ON o.customer_id = c.id
-        WHERE o.id = ?
-      `).get(orderId);
+        WHERE o.id = ? AND o.user_id = ?
+      `).get(orderId, currentUser.id);
 
       if (!order) {
         return sendError(res, 404, 'Pedido não encontrado');
@@ -1657,10 +2108,12 @@ const server = http.createServer(async (req, res) => {
         const cutType = (body.cut_type || 'baixa').trim();
         const isPrimary = body.is_primary ? 1 : 0;
 
-        db.prepare(`
+        const upPhoto = db.prepare(`
           INSERT INTO model_photos (model_id, color, cut_type, url, is_primary)
           VALUES (?, ?, ?, ?, ?)
         `).run(modelId, color, cutType, publicUrl, isPrimary);
+        const pId = upPhoto.lastInsertRowid;
+        db.prepare('UPDATE model_photos SET barcode = ? WHERE id = ?').run(generateUniqueBarcodeForPhoto(pId), pId);
       }
 
       // If contact_id is provided, update avatar
@@ -1714,9 +2167,10 @@ const server = http.createServer(async (req, res) => {
           SUM(CASE WHEN is_dispatched = 1 THEN 1 ELSE 0 END) AS dispatched_orders,
           SUM(CASE WHEN is_dispatched = 0 THEN 1 ELSE 0 END) AS awaiting_orders
         FROM orders
+        WHERE user_id = ?
         GROUP BY dispatch_friday
         ORDER BY dispatch_friday DESC
-      `).all();
+      `).all(currentUser.id);
 
       return sendJSON(res, 200, {
         upcomingFriday: getNextFriday(),

@@ -51,14 +51,214 @@ const state = {
   importContactsDraft: [],
   importFileName: '',
   importDropzoneBound: false,
-  labelTextSettings: null
+  labelTextSettings: null,
+  currentUser: null,
+  authProfiles: [],
+  stockItems: [],
+  stockMovements: [],
+  stockSummary: null,
+  stockScanMode: 'entrada',
+  stockCategoryFilter: 'todos',
+  activeBoxLabelItem: null
 };
 
-// --- INIT ---
-document.addEventListener('DOMContentLoaded', async () => {
-  updateDashboardPrivacyButton();
-  initCustomTooltips();
-  document.title = TAB_TITLES['tab-dashboard'] || 'SneakerFlow';
+// --- AUTHENTICATION & BOOTSTRAP ---
+let authFetchPatched = false;
+function installAuthFetchInterceptor() {
+  if (authFetchPatched) return;
+  authFetchPatched = true;
+  const origFetch = window.fetch.bind(window);
+  window.fetch = async (input, init) => {
+    const response = await origFetch(input, init);
+    const reqUrl = typeof input === 'string' ? input : (input?.url || '');
+    if (response.status === 401 && reqUrl.startsWith('/api/') && !reqUrl.startsWith('/api/auth/')) {
+      handleUnauthorizedSession();
+    }
+    return response;
+  };
+}
+
+async function handleUnauthorizedSession() {
+  state.currentUser = null;
+  updateHeaderUserBadge();
+  const overlay = document.getElementById('authLoginOverlay');
+  if (overlay && overlay.classList.contains('hidden')) {
+    await checkAuthAndBoot({ skipBootstrap: true });
+  }
+}
+
+function updateHeaderUserBadge() {
+  const badge = document.getElementById('headerUserBadge');
+  const avatar = document.getElementById('headerUserAvatar');
+  const nameEl = document.getElementById('headerUserName');
+  if (!badge || !avatar || !nameEl) return;
+
+  if (state.currentUser) {
+    const display = state.currentUser.display_name || state.currentUser.username || 'Perfil';
+    avatar.textContent = display.trim().charAt(0).toUpperCase() || 'U';
+    nameEl.textContent = display;
+    badge.classList.remove('hidden');
+    badge.classList.add('inline-flex');
+  } else {
+    badge.classList.add('hidden');
+    badge.classList.remove('inline-flex');
+  }
+}
+
+function renderAuthProfileCards() {
+  const container = document.getElementById('authProfileCards');
+  const hiddenInput = document.getElementById('authSelectedUserId');
+  if (!container || !hiddenInput) return;
+
+  const profiles = state.authProfiles || [];
+  if (!profiles.length) {
+    container.innerHTML = '<div class="col-span-2 text-xs text-slate-500">Nenhum perfil encontrado.</div>';
+    return;
+  }
+
+  let selectedId = Number(hiddenInput.value);
+  if (!profiles.some(p => Number(p.id) === selectedId)) {
+    selectedId = Number(profiles[0].id);
+    hiddenInput.value = String(selectedId);
+  }
+
+  container.innerHTML = profiles.map(p => {
+    const isSel = Number(p.id) === selectedId;
+    const initial = String(p.display_name || p.username || 'P').trim().charAt(0).toUpperCase();
+    return `
+      <button type="button" onclick="selectAuthProfile(${p.id})"
+        class="flex items-center gap-2.5 p-2.5 rounded-xl border text-left transition cursor-pointer ${
+          isSel
+            ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+            : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-50'
+        }">
+        <span class="w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${
+          isSel ? 'bg-white text-slate-900' : 'bg-slate-100 text-slate-700'
+        }">${escapeHtml(initial)}</span>
+        <div class="min-w-0 flex-1">
+          <div class="text-xs font-bold truncate">${escapeHtml(p.display_name)}</div>
+          <div class="text-[10px] truncate ${isSel ? 'text-slate-300' : 'text-slate-500'}">@${escapeHtml(p.username)}</div>
+        </div>
+      </button>
+    `;
+  }).join('');
+}
+
+function selectAuthProfile(userId) {
+  const hiddenInput = document.getElementById('authSelectedUserId');
+  if (hiddenInput) hiddenInput.value = String(userId);
+  renderAuthProfileCards();
+  const errBox = document.getElementById('authLoginError');
+  if (errBox) errBox.classList.add('hidden');
+  document.getElementById('authPasswordInput')?.focus();
+}
+
+function showAuthOverlay() {
+  const overlay = document.getElementById('authLoginOverlay');
+  if (!overlay) return;
+  renderAuthProfileCards();
+  const pw = document.getElementById('authPasswordInput');
+  if (pw) pw.value = '';
+  const errBox = document.getElementById('authLoginError');
+  if (errBox) errBox.classList.add('hidden');
+  overlay.classList.remove('hidden');
+  setTimeout(() => pw?.focus(), 60);
+}
+
+function hideAuthOverlay() {
+  const overlay = document.getElementById('authLoginOverlay');
+  if (overlay) overlay.classList.add('hidden');
+}
+
+async function checkAuthAndBoot(options = {}) {
+  try {
+    const res = await fetch('/api/auth/status');
+    const data = await res.json();
+    state.authProfiles = data.profiles || [];
+    state.currentUser = data.authenticated ? data.user : null;
+    updateHeaderUserBadge();
+
+    if (data.authenticated && data.user) {
+      hideAuthOverlay();
+      if (!options.skipBootstrap) {
+        await bootstrapAppData();
+      }
+    } else {
+      showAuthOverlay();
+    }
+  } catch (err) {
+    console.error('Erro ao verificar sessão:', err);
+    showToast('Erro de conexão ao verificar sessão.', 'error');
+  }
+}
+
+async function handleAuthLogin(e) {
+  e.preventDefault();
+  const form = e.currentTarget || e.target;
+  const userId = Number(document.getElementById('authSelectedUserId')?.value) || 0;
+  const password = document.getElementById('authPasswordInput')?.value || '';
+  const errBox = document.getElementById('authLoginError');
+
+  if (!userId) {
+    if (errBox) {
+      errBox.textContent = 'Selecione um perfil para entrar.';
+      errBox.classList.remove('hidden');
+    }
+    return;
+  }
+  if (!password) {
+    if (errBox) {
+      errBox.textContent = 'Digite a senha do perfil.';
+      errBox.classList.remove('hidden');
+    }
+    document.getElementById('authPasswordInput')?.focus();
+    return;
+  }
+
+  await withFormSubmitLock(form, async () => {
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: userId, password })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        if (errBox) {
+          errBox.textContent = data.error || 'Senha incorreta.';
+          errBox.classList.remove('hidden');
+        }
+        document.getElementById('authPasswordInput')?.select();
+        return;
+      }
+
+      state.currentUser = data.user;
+      updateHeaderUserBadge();
+      hideAuthOverlay();
+      showToast(`Bem-vindo(a), ${data.user.display_name}.`);
+      await bootstrapAppData();
+    } catch (err) {
+      if (errBox) {
+        errBox.textContent = 'Erro de conexão com o servidor.';
+        errBox.classList.remove('hidden');
+      }
+    }
+  });
+}
+
+async function logoutCurrentUser() {
+  try {
+    await fetch('/api/auth/logout', { method: 'POST' });
+  } catch (_) {}
+  state.currentUser = null;
+  state.orders = [];
+  state.pendingListOrders = [];
+  state.lastDashboardData = null;
+  updateHeaderUserBadge();
+  await checkAuthAndBoot({ skipBootstrap: true });
+}
+
+async function bootstrapAppData() {
   await loadSettings();
   await loadFridaysInfo();
   await loadContacts();
@@ -66,9 +266,20 @@ document.addEventListener('DOMContentLoaded', async () => {
   await loadDashboard();
   await loadOrders();
   await loadPendingListOrders();
+  await loadStock({ silent: true });
   initGenerator();
   initLabelGenerator();
   updateBackupStatusUI();
+}
+
+// --- INIT ---
+document.addEventListener('DOMContentLoaded', async () => {
+  installAuthFetchInterceptor();
+  updateDashboardPrivacyButton();
+  initCustomTooltips();
+  document.title = TAB_TITLES['tab-dashboard'] || 'SneakerFlow';
+
+  await checkAuthAndBoot();
 
   const itemsContainer = document.getElementById('orderItemsTableContainer');
   if (itemsContainer) {
@@ -92,7 +303,8 @@ const TAB_TITLES = {
   'tab-models': 'Modelos e Fotos · SneakerFlow',
   'tab-contacts': 'Clientes e Fornecedores · SneakerFlow',
   'tab-generator': 'Gerador de Lista · SneakerFlow',
-  'tab-labels': 'Etiquetas Térmicas · SneakerFlow'
+  'tab-labels': 'Etiquetas Térmicas · SneakerFlow',
+  'tab-stock': 'Estoque · SneakerFlow'
 };
 
 function initCustomTooltips() {
@@ -185,6 +397,14 @@ function switchTab(tabId) {
   if (tabId === 'tab-labels') {
     loadOrdersForLabels();
     updateLabelPreview();
+  }
+  if (tabId === 'tab-stock') {
+    loadStock().then(() => {
+      const scanInput = document.getElementById('stockScannerInput');
+      if (scanInput && !document.querySelector('.modal-overlay.active')) {
+        setTimeout(() => scanInput.focus(), 60);
+      }
+    });
   }
 }
 
@@ -466,6 +686,7 @@ function openModal(modalId) {
     document.body.style.overflow = 'hidden';
     if (modalId === 'modalSettings') {
       loadDatabaseBackupInfo();
+      loadSettingsUsers();
     }
     const firstFocusable = el.querySelector('input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled])');
     if (firstFocusable) {
@@ -748,8 +969,6 @@ function toggleDashboardPrivacy() {
   state.dashboardPrivacy = !state.dashboardPrivacy;
   localStorage.setItem('sneakerflow_dashboard_privacy', state.dashboardPrivacy ? '1' : '0');
   updateDashboardPrivacyButton();
-  initCustomTooltips();
-  document.title = TAB_TITLES['tab-dashboard'] || 'SneakerFlow';
   if (state.lastDashboardData) {
     renderDashboardData(state.lastDashboardData);
   }
@@ -779,6 +998,207 @@ function maskMoney(val) {
 
 function maskPct(val) {
   return state.dashboardPrivacy ? '••%' : `${val}%`;
+}
+
+// --- HOLIDAY CALENDAR (BRAZIL & ARGENTINA) ---
+const MONTH_NAMES_PT = [
+  'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
+  'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'
+];
+const WEEKDAY_NAMES_PT = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
+
+let holidayCalendarDate = new Date();
+
+function computeEasterSunday(year) {
+  const a = year % 19;
+  const b = Math.floor(year / 100);
+  const c = year % 100;
+  const d = Math.floor(b / 4);
+  const e = b % 4;
+  const f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4);
+  const k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31);
+  const day = ((h + l - 7 * m + 114) % 31) + 1;
+  return new Date(year, month - 1, day);
+}
+
+function addCalendarDays(dateObj, days) {
+  const d = new Date(dateObj.getFullYear(), dateObj.getMonth(), dateObj.getDate());
+  d.setDate(d.getDate() + days);
+  return d;
+}
+
+function toIsoDateKey(dateObj) {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const d = String(dateObj.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function getHolidaysForYear(year, includeArgentina = true) {
+  const list = [];
+  const add = (month, day, name, country) => {
+    const dt = new Date(year, month - 1, day);
+    list.push({ date: toIsoDateKey(dt), day, month, name, country });
+  };
+  const addDateObj = (dt, name, country) => {
+    list.push({ date: toIsoDateKey(dt), day: dt.getDate(), month: dt.getMonth() + 1, name, country });
+  };
+
+  add(1, 1, 'Confraternização Universal (Ano Novo)', 'BR');
+  add(4, 21, 'Tiradentes', 'BR');
+  add(5, 1, 'Dia do Trabalho', 'BR');
+  add(9, 7, 'Independência do Brasil', 'BR');
+  add(10, 12, 'Nossa Senhora Aparecida', 'BR');
+  add(11, 2, 'Finados', 'BR');
+  add(11, 15, 'Proclamação da República', 'BR');
+  add(11, 20, 'Dia Nacional de Zumbi e da Consciência Negra', 'BR');
+  add(12, 25, 'Natal', 'BR');
+
+  const easter = computeEasterSunday(year);
+  addDateObj(addCalendarDays(easter, -48), 'Carnaval (Segunda-feira)', 'BR');
+  addDateObj(addCalendarDays(easter, -47), 'Carnaval (Terça-feira)', 'BR');
+  addDateObj(addCalendarDays(easter, -2), 'Sexta-feira Santa', 'BR');
+  addDateObj(easter, 'Páscoa', 'BR');
+  addDateObj(addCalendarDays(easter, 60), 'Corpus Christi', 'BR');
+
+  if (includeArgentina) {
+    add(1, 1, 'Año Nuevo (Argentina)', 'AR');
+    add(3, 24, 'Día de la Memoria por la Verdad y la Justicia', 'AR');
+    add(4, 2, 'Día del Veterano y Caídos en Malvinas', 'AR');
+    add(5, 1, 'Día del Trabajador (Argentina)', 'AR');
+    add(5, 25, 'Día de la Revolución de Mayo', 'AR');
+    add(6, 20, 'Paso a la Inmortalidad del Gral. Belgrano', 'AR');
+    add(7, 9, 'Día de la Independencia (Argentina)', 'AR');
+    add(12, 8, 'Inmaculada Concepción de María', 'AR');
+    add(12, 25, 'Navidad (Argentina)', 'AR');
+    addDateObj(addCalendarDays(easter, -48), 'Carnaval (Argentina)', 'AR');
+    addDateObj(addCalendarDays(easter, -47), 'Carnaval (Argentina)', 'AR');
+    addDateObj(addCalendarDays(easter, -2), 'Viernes Santo (Argentina)', 'AR');
+  }
+
+  return list;
+}
+
+function openHolidayCalendarModal() {
+  holidayCalendarDate = new Date();
+  renderHolidayCalendar();
+  openModal('modalHolidayCalendar');
+}
+
+function changeHolidayCalendarMonth(delta) {
+  holidayCalendarDate = new Date(holidayCalendarDate.getFullYear(), holidayCalendarDate.getMonth() + delta, 1);
+  renderHolidayCalendar();
+}
+
+function resetHolidayCalendarToday() {
+  holidayCalendarDate = new Date();
+  renderHolidayCalendar();
+}
+
+function renderHolidayCalendar() {
+  const year = holidayCalendarDate.getFullYear();
+  const monthIdx = holidayCalendarDate.getMonth();
+  const month = monthIdx + 1;
+  const includeArg = document.getElementById('calShowArgentinaHolidays')?.checked !== false;
+
+  const labelEl = document.getElementById('holidayCalendarMonthLabel');
+  if (labelEl) labelEl.textContent = `${MONTH_NAMES_PT[monthIdx]} ${year}`;
+
+  const holidays = getHolidaysForYear(year, includeArg).filter(h => h.month === month);
+  const byDate = new Map();
+  holidays.forEach(h => {
+    if (!byDate.has(h.date)) byDate.set(h.date, []);
+    byDate.get(h.date).push(h);
+  });
+
+  const firstDayWeekday = new Date(year, monthIdx, 1).getDay();
+  const daysInMonth = new Date(year, monthIdx + 1, 0).getDate();
+  const todayKey = toIsoDateKey(new Date());
+
+  const cells = [];
+  for (let i = 0; i < firstDayWeekday; i++) {
+    cells.push('<div class="h-14 sm:h-16 bg-slate-50/50"></div>');
+  }
+
+  for (let day = 1; day <= daysInMonth; day++) {
+    const dt = new Date(year, monthIdx, day);
+    const key = toIsoDateKey(dt);
+    const isToday = key === todayKey;
+    const isFriday = dt.getDay() === 5;
+    const dayHolidays = byDate.get(key) || [];
+    const hasBr = dayHolidays.some(h => h.country === 'BR');
+    const hasAr = dayHolidays.some(h => h.country === 'AR');
+
+    let bgClass = 'bg-white hover:bg-slate-50';
+    if (isToday) bgClass = 'bg-slate-900 text-white';
+    else if (hasBr) bgClass = 'bg-rose-50/80 hover:bg-rose-100/70';
+    else if (hasAr) bgClass = 'bg-sky-50/80 hover:bg-sky-100/70';
+    else if (isFriday) bgClass = 'bg-blue-50/50 hover:bg-blue-50';
+
+    const tooltipText = [
+      isToday ? 'Hoje' : '',
+      isFriday ? 'Sexta de Despacho' : '',
+      ...dayHolidays.map(h => `${h.country}: ${h.name}`)
+    ].filter(Boolean).join(' · ');
+
+    const dots = [
+      hasBr ? '<span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span>' : '',
+      hasAr ? '<span class="w-1.5 h-1.5 rounded-full bg-sky-500"></span>' : '',
+      isFriday ? '<span class="w-1.5 h-1.5 rounded-full bg-blue-500"></span>' : ''
+    ].filter(Boolean).join('');
+
+    cells.push(`
+      <div class="h-14 sm:h-16 p-1.5 flex flex-col justify-between transition ${bgClass}"
+        ${tooltipText ? `data-tooltip="${escapeHtml(tooltipText)}"` : ''}>
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-semibold tabular-nums ${isToday ? 'text-white' : hasBr ? 'text-rose-800' : hasAr ? 'text-sky-800' : 'text-slate-800'}">${day}</span>
+          ${dots ? `<div class="flex items-center gap-0.5">${dots}</div>` : ''}
+        </div>
+        ${dayHolidays[0] ? `
+          <span class="text-[9px] leading-tight font-semibold truncate ${isToday ? 'text-slate-200' : hasBr ? 'text-rose-700' : 'text-sky-700'}">
+            ${escapeHtml(dayHolidays[0].name)}
+          </span>
+        ` : isFriday ? `
+          <span class="text-[9px] leading-tight font-medium ${isToday ? 'text-slate-300' : 'text-blue-600'}">Despacho</span>
+        ` : ''}
+      </div>
+    `);
+  }
+
+  const gridEl = document.getElementById('holidayCalendarGrid');
+  if (gridEl) gridEl.innerHTML = cells.join('');
+
+  const listEl = document.getElementById('holidayCalendarMonthList');
+  if (listEl) {
+    if (holidays.length === 0) {
+      listEl.innerHTML = '<div class="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-500 text-center">Nenhum feriado registrado neste mês.</div>';
+    } else {
+      const sorted = [...holidays].sort((a, b) => a.day - b.day);
+      listEl.innerHTML = sorted.map(h => {
+        const dt = new Date(year, h.month - 1, h.day);
+        const isFri = dt.getDay() === 5;
+        const badgeCls = h.country === 'BR'
+          ? 'bg-rose-50 text-rose-700 border-rose-200'
+          : 'bg-sky-50 text-sky-700 border-sky-200';
+        return `
+          <div class="px-3 py-2 rounded-lg border border-slate-200 bg-white flex items-center justify-between gap-3 text-xs">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <span class="px-1.5 py-0.5 rounded text-[10px] font-bold border ${badgeCls} shrink-0">${h.country}</span>
+              <span class="font-semibold text-slate-900 tabular-nums shrink-0">${String(h.day).padStart(2, '0')}/${String(h.month).padStart(2, '0')} (${WEEKDAY_NAMES_PT[dt.getDay()]})</span>
+              <span class="text-slate-700 truncate">${escapeHtml(h.name)}</span>
+            </div>
+            ${isFri ? '<span class="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold shrink-0">Cai na Sexta de Despacho</span>' : ''}
+          </div>
+        `;
+      }).join('');
+    }
+  }
 }
 
 function maskCount(val, suffix = '') {
@@ -1360,9 +1780,17 @@ async function toggleOrderDispatched(orderId) {
     const res = await fetch(`/api/orders/${orderId}/toggle-dispatched`, { method: 'PATCH' });
     if (res.ok) {
       const data = await res.json();
-      showToast(data.is_dispatched === 1 ? 'Pedido marcado como Despachado.' : 'Pedido marcado como Aguardando Despacho.');
+      const deducted = data.stock_deduction && !data.stock_deduction.skipped && data.stock_deduction.deducted_items > 0;
+      showToast(
+        data.is_dispatched === 1
+          ? (deducted ? 'Pedido marcado como Despachado e baixado do estoque.' : 'Pedido marcado como Despachado.')
+          : 'Pedido marcado como Aguardando Despacho.'
+      );
       await loadOrders();
       await loadDashboard();
+      if (deducted) {
+        await loadStock({ silent: true });
+      }
     }
   } catch (err) {
     showToast('Erro ao alternar status do despacho.', 'error');
@@ -3107,6 +3535,7 @@ async function handleSaveOrder(e) {
         await loadPendingListOrders();
         await loadDashboard();
         await loadFridaysInfo();
+        await loadStock({ silent: true });
       } else {
         const err = await res.json();
         showToast(err.error || 'Erro ao salvar pedido.', 'error');
@@ -7486,3 +7915,775 @@ document.addEventListener('click', (e) => {
     }
   }
 });
+
+// ========================================================
+// PERFIS DE USUÁRIO (CONFIGURAÇÕES)
+// ========================================================
+let settingsUsersCache = [];
+
+async function loadSettingsUsers() {
+  const container = document.getElementById('settingsUsersList');
+  if (!container) return;
+  try {
+    const res = await fetch('/api/users');
+    if (!res.ok) return;
+    settingsUsersCache = await res.json();
+    state.authProfiles = settingsUsersCache;
+    renderSettingsUsersList();
+  } catch (err) {
+    console.error('Erro ao carregar perfis:', err);
+  }
+}
+
+function toggleNewUserFormInSettings(forceState) {
+  const box = document.getElementById('settingsNewUserBox');
+  if (!box) return;
+  const shouldShow = forceState !== undefined ? forceState : box.classList.contains('hidden');
+  box.classList.toggle('hidden', !shouldShow);
+  if (shouldShow) {
+    document.getElementById('newProfileDisplayName').value = '';
+    document.getElementById('newProfileUsername').value = '';
+    document.getElementById('newProfilePassword').value = '';
+    document.getElementById('newProfileDisplayName')?.focus();
+  }
+}
+
+function renderSettingsUsersList() {
+  const container = document.getElementById('settingsUsersList');
+  if (!container) return;
+  if (!settingsUsersCache.length) {
+    container.innerHTML = '<p class="text-xs text-slate-400">Nenhum perfil cadastrado.</p>';
+    return;
+  }
+
+  const activeId = state.currentUser ? Number(state.currentUser.id) : 0;
+  container.innerHTML = settingsUsersCache.map(u => {
+    const isMe = Number(u.id) === activeId;
+    const canDelete = !isMe && settingsUsersCache.length > 1 && Number(u.orders_count || 0) === 0;
+    return `
+      <div class="p-3 rounded-xl border ${isMe ? 'border-slate-900 bg-slate-50/70' : 'border-slate-200 bg-white'} space-y-2">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="text-xs font-bold text-slate-900 truncate">${escapeHtml(u.display_name)}</span>
+            ${isMe ? '<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-900 text-white">Ativo</span>' : ''}
+            <span class="text-[11px] text-slate-500">${Number(u.orders_count || 0)} pedido(s)</span>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button type="button" onclick="saveUserProfileRow(${u.id})"
+              class="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-slate-900 text-white hover:bg-slate-800 transition">
+              Salvar
+            </button>
+            ${canDelete ? `
+              <button type="button" onclick="deleteUserProfileRow(${u.id})"
+                class="px-2 py-1 rounded-md text-[11px] font-semibold text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition">
+                Excluir
+              </button>
+            ` : ''}
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <input type="text" id="userEditDisplay_${u.id}" value="${escapeHtml(u.display_name)}" placeholder="Nome exibido"
+            class="px-2.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs text-slate-900">
+          <input type="text" id="userEditUsername_${u.id}" value="${escapeHtml(u.username)}" placeholder="Usuário login"
+            class="px-2.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-mono-custom text-slate-900">
+          <input type="password" id="userEditPassword_${u.id}" value="" placeholder="Nova senha (deixe vazio p/ manter)"
+            class="px-2.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs text-slate-900">
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+async function saveUserProfileRow(userId) {
+  const displayName = document.getElementById(`userEditDisplay_${userId}`)?.value.trim() || '';
+  const username = document.getElementById(`userEditUsername_${userId}`)?.value.trim() || '';
+  const password = document.getElementById(`userEditPassword_${userId}`)?.value || '';
+
+  if (!displayName || !username) {
+    showToast('Informe nome e identificador de login.', 'error');
+    return;
+  }
+
+  try {
+    const res = await fetch(`/api/users/${userId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        display_name: displayName,
+        username,
+        ...(password ? { password } : {})
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.error || 'Erro ao atualizar perfil.', 'error');
+      return;
+    }
+    if (state.currentUser && Number(state.currentUser.id) === Number(userId)) {
+      state.currentUser.display_name = data.display_name;
+      state.currentUser.username = data.username;
+      updateHeaderUserBadge();
+    }
+    showToast('Perfil atualizado com sucesso.');
+    await loadSettingsUsers();
+  } catch (err) {
+    showToast('Erro de conexão ao salvar perfil.', 'error');
+  }
+}
+
+async function createNewUserProfile() {
+  const displayName = document.getElementById('newProfileDisplayName')?.value.trim() || '';
+  const username = document.getElementById('newProfileUsername')?.value.trim() || '';
+  const password = document.getElementById('newProfilePassword')?.value || '';
+
+  if (!displayName || password.length < 4) {
+    showToast('Informe o nome do perfil e uma senha com pelo menos 4 caracteres.', 'error');
+    return;
+  }
+
+  try {
+    const res = await fetch('/api/users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ display_name: displayName, username: username || displayName, password })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.error || 'Erro ao criar perfil.', 'error');
+      return;
+    }
+    showToast(`Perfil "${data.display_name}" criado com sucesso.`);
+    toggleNewUserFormInSettings(false);
+    await loadSettingsUsers();
+  } catch (err) {
+    showToast('Erro ao criar perfil.', 'error');
+  }
+}
+
+async function deleteUserProfileRow(userId) {
+  const target = settingsUsersCache.find(u => Number(u.id) === Number(userId));
+  const confirmed = await openConfirmModal({
+    title: 'Excluir Perfil',
+    message: `Deseja remover o perfil "${target?.display_name || userId}"? Esta ação não pode ser desfeita.`,
+    confirmText: 'Excluir Perfil',
+    danger: true
+  });
+  if (!confirmed) return;
+
+  try {
+    const res = await fetch(`/api/users/${userId}`, { method: 'DELETE' });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.error || 'Erro ao excluir perfil.', 'error');
+      return;
+    }
+    showToast('Perfil excluído.');
+    await loadSettingsUsers();
+  } catch (err) {
+    showToast('Erro ao excluir perfil.', 'error');
+  }
+}
+
+// ========================================================
+// CONTROLE DE ESTOQUE, LEITOR DE CÓDIGO DE BARRAS & CODE 128
+// ========================================================
+function playScannerBeep(success = true) {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(success ? 1180 : 320, ctx.currentTime);
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + (success ? 0.11 : 0.22));
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + (success ? 0.12 : 0.24));
+    setTimeout(() => { try { ctx.close(); } catch (_) {} }, 350);
+  } catch (_) {}
+}
+
+async function loadStock(options = {}) {
+  try {
+    const res = await fetch('/api/stock');
+    if (!res.ok) return;
+    const data = await res.json();
+    state.stockItems = data.items || [];
+    state.stockMovements = data.movements || [];
+    state.stockSummary = data.summary || {};
+
+    updateStockSummaryUI();
+    if (!options.silent || document.getElementById('tab-stock')?.classList.contains('active')) {
+      renderStockTable();
+      renderStockMovements();
+    }
+  } catch (err) {
+    console.error('Erro ao carregar estoque:', err);
+  }
+}
+
+function updateStockSummaryUI() {
+  const s = state.stockSummary || {};
+  const boxes = Number(s.total_boxes || 0);
+  const pairs = Number(s.total_pairs || 0);
+  const varsCount = Number(s.total_variations || 0);
+  const zeros = Number(s.zero_stock_count || 0);
+
+  const badge = document.getElementById('countStockBoxes');
+  if (badge) badge.textContent = `${boxes} cx`;
+
+  const elBoxes = document.getElementById('stockKpiBoxes');
+  const elPairs = document.getElementById('stockKpiPairs');
+  const elVars = document.getElementById('stockKpiVariations');
+  const elZeros = document.getElementById('stockKpiZero');
+  if (elBoxes) elBoxes.textContent = `${boxes} cx`;
+  if (elPairs) elPairs.textContent = `${pairs}`;
+  if (elVars) elVars.textContent = `${varsCount}`;
+  if (elZeros) elZeros.textContent = `${zeros}`;
+
+  const autoCheck = document.getElementById('toggleAutoDeductStock');
+  if (autoCheck) {
+    autoCheck.checked = Boolean(s.auto_deduct_stock_on_dispatch);
+  }
+}
+
+async function handleToggleAutoDeductStock(enabled) {
+  try {
+    const res = await fetch('/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ auto_deduct_stock_on_dispatch: enabled ? '1' : '0' })
+    });
+    if (res.ok) {
+      if (state.stockSummary) state.stockSummary.auto_deduct_stock_on_dispatch = enabled;
+      showToast(
+        enabled
+          ? 'Baixa automática ativada: pedidos marcados como Despachados descontarão do estoque.'
+          : 'Baixa automática desativada.'
+      );
+    }
+  } catch (err) {
+    showToast('Erro ao salvar preferência de baixa automática.', 'error');
+  }
+}
+
+function setStockScanMode(mode) {
+  state.stockScanMode = mode === 'saida' ? 'saida' : 'entrada';
+  const btnIn = document.getElementById('btnScanModeEntrada');
+  const btnOut = document.getElementById('btnScanModeSaida');
+  if (btnIn && btnOut) {
+    if (state.stockScanMode === 'entrada') {
+      btnIn.className = 'px-3.5 py-1.5 rounded-md text-xs font-bold bg-emerald-500 text-white transition';
+      btnOut.className = 'px-3.5 py-1.5 rounded-md text-xs font-bold text-slate-300 hover:text-white transition';
+    } else {
+      btnIn.className = 'px-3.5 py-1.5 rounded-md text-xs font-bold text-slate-300 hover:text-white transition';
+      btnOut.className = 'px-3.5 py-1.5 rounded-md text-xs font-bold bg-rose-500 text-white transition';
+    }
+  }
+  const submitBtn = document.querySelector('#formStockScanner button[type="submit"]');
+  if (submitBtn) {
+    submitBtn.className = state.stockScanMode === 'entrada'
+      ? 'flex-1 px-4 py-2.5 rounded-lg text-xs font-bold bg-emerald-500 hover:bg-emerald-600 text-white transition cursor-pointer'
+      : 'flex-1 px-4 py-2.5 rounded-lg text-xs font-bold bg-rose-500 hover:bg-rose-600 text-white transition cursor-pointer';
+  }
+  document.getElementById('stockScannerInput')?.focus();
+}
+
+function setStockCategoryFilter(cat) {
+  state.stockCategoryFilter = cat;
+  document.querySelectorAll('.stock-cat-btn').forEach(btn => {
+    const active = btn.dataset.cat === cat;
+    btn.className = active
+      ? 'stock-cat-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-white transition'
+      : 'stock-cat-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 transition';
+  });
+  renderStockTable();
+}
+
+async function handleStockScannerSubmit(e) {
+  e.preventDefault();
+  const input = document.getElementById('stockScannerInput');
+  const qtyInput = document.getElementById('stockScannerQty');
+  const statusEl = document.getElementById('stockLastScannedResult');
+  const code = String(input?.value || '').trim().toUpperCase();
+  const qty = Math.max(1, Number(qtyInput?.value) || 1);
+
+  if (!code) {
+    showToast('Bipe ou digite um código de barras.', 'error');
+    input?.focus();
+    return;
+  }
+
+  try {
+    const res = await fetch('/api/stock/movements', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        barcode: code,
+        movement_type: state.stockScanMode,
+        quantity_boxes: qty,
+        notes: 'Leitura via leitor de código de barras'
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      playScannerBeep(false);
+      if (statusEl) {
+        statusEl.innerHTML = `<span class="text-rose-300 font-semibold">${escapeHtml(data.error || 'Código não encontrado')}</span>`;
+      }
+      showToast(data.error || 'Código não encontrado.', 'error');
+      input?.select();
+      return;
+    }
+
+    playScannerBeep(true);
+    const sign = state.stockScanMode === 'entrada' ? `+${qty}` : `-${qty}`;
+    if (statusEl) {
+      statusEl.innerHTML = `
+        <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md ${state.stockScanMode === 'entrada' ? 'bg-emerald-500/20 text-emerald-200' : 'bg-rose-500/20 text-rose-200'} font-semibold">
+          ${escapeHtml(data.model_name)} (${escapeHtml(data.color)}) · ${sign} cx · Saldo: ${data.stock_boxes} cx
+        </span>
+      `;
+    }
+    showToast(`${data.model_name} (${data.color}): ${sign} cx — Saldo atual: ${data.stock_boxes} cx`);
+    if (input) input.value = '';
+    if (qtyInput) qtyInput.value = '1';
+    await loadStock();
+
+    const keepFocus = document.getElementById('stockKeepScannerFocus')?.checked;
+    if (keepFocus && input) {
+      input.focus();
+    }
+  } catch (err) {
+    playScannerBeep(false);
+    showToast('Erro de comunicação ao registrar leitura.', 'error');
+  }
+}
+
+async function quickStockAdjust(photoId, delta) {
+  try {
+    const res = await fetch('/api/stock/movements', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        photo_id: photoId,
+        movement_type: delta >= 0 ? 'entrada' : 'saida',
+        quantity_boxes: Math.abs(delta),
+        notes: 'Ajuste rápido na tabela de estoque'
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.error || 'Erro ao movimentar estoque.', 'error');
+      return;
+    }
+    showToast(`${data.model_name} (${data.color}): ${delta >= 0 ? '+' + delta : delta} cx (Saldo: ${data.stock_boxes} cx)`);
+    await loadStock();
+  } catch (err) {
+    showToast('Erro ao atualizar saldo.', 'error');
+  }
+}
+
+function openStockMovementModal(photoId) {
+  const item = state.stockItems.find(i => Number(i.photo_id) === Number(photoId));
+  if (!item) return;
+  document.getElementById('stockMovPhotoId').value = String(photoId);
+  document.getElementById('stockMovModalProduct').textContent = `${item.model_name} · ${item.color} (Saldo atual: ${item.stock_boxes} cx)`;
+  document.getElementById('stockMovType').value = 'entrada';
+  document.getElementById('stockMovQty').value = '1';
+  document.getElementById('stockMovNotes').value = '';
+  openModal('modalStockMovement');
+}
+
+async function handleStockMovementModalSubmit(e) {
+  e.preventDefault();
+  const form = e.currentTarget || e.target;
+  if (!validateFormFields(form)) return;
+  const photoId = Number(document.getElementById('stockMovPhotoId')?.value);
+  const movementType = document.getElementById('stockMovType')?.value || 'entrada';
+  const qty = Number(document.getElementById('stockMovQty')?.value);
+  const notes = document.getElementById('stockMovNotes')?.value.trim() || '';
+
+  await withFormSubmitLock(form, async () => {
+    try {
+      const res = await fetch('/api/stock/movements', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ photo_id: photoId, movement_type: movementType, quantity_boxes: qty, notes })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || 'Erro ao movimentar estoque.', 'error');
+        return;
+      }
+      showToast(`Estoque atualizado: ${data.model_name} (${data.color}) agora tem ${data.stock_boxes} cx.`);
+      closeModal('modalStockMovement');
+      await loadStock();
+    } catch (err) {
+      showToast('Erro de conexão.', 'error');
+    }
+  });
+}
+
+function renderStockTable() {
+  const tbody = document.getElementById('stockItemsTableBody');
+  if (!tbody) return;
+
+  const search = String(document.getElementById('stockSearchInput')?.value || '').trim().toLowerCase();
+  const balFilter = document.getElementById('stockBalanceFilter')?.value || 'all';
+  const catFilter = state.stockCategoryFilter || 'todos';
+
+  const filtered = (state.stockItems || []).filter(item => {
+    if (catFilter !== 'todos' && item.category !== catFilter) return false;
+    if (balFilter === 'in_stock' && Number(item.stock_boxes) <= 0) return false;
+    if (balFilter === 'zero' && Number(item.stock_boxes) > 0) return false;
+    if (search) {
+      const hay = `${item.model_name} ${item.brand || ''} ${item.color || ''} ${item.barcode || ''}`.toLowerCase();
+      if (!hay.includes(search)) return false;
+    }
+    return true;
+  });
+
+  if (!filtered.length) {
+    tbody.innerHTML = `
+      <tr>
+        <td colspan="5" class="py-10 px-4 text-center text-xs text-slate-500">
+          Nenhum produto/variação encontrado com os filtros atuais. Cadastre modelos e variações de cor em <strong>Modelos e Fotos</strong> para gerar códigos automaticamente.
+        </td>
+      </tr>
+    `;
+    return;
+  }
+
+  tbody.innerHTML = filtered.map(item => {
+    const qty = Number(item.stock_boxes) || 0;
+    const pairs = qty * (Number(item.pairs_per_grade) || 12);
+    const cutLabel = item.cut_type === 'alta' ? 'Cano Alto' : 'Baixa';
+    const qtyBadgeClass = qty > 0
+      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+      : 'bg-rose-50 text-rose-700 border-rose-200';
+    return `
+      <tr class="hover:bg-slate-50/70 transition">
+        <td class="py-3 px-4">
+          <div class="flex items-center gap-3 min-w-[200px]">
+            <img src="${escapeHtml(item.url || '/assets/sneaker-default.svg')}" alt="${escapeHtml(item.color)}"
+              onclick="openImageLightbox('${escapeHtml(item.url || '/assets/sneaker-default.svg')}', '${escapeHtml(item.model_name)}', '${escapeHtml(item.color)}')"
+              class="w-11 h-11 rounded-lg object-cover border border-slate-200 bg-slate-50 shrink-0 cursor-zoom-in">
+            <div class="min-w-0">
+              <div class="text-sm font-bold text-slate-900 truncate">${escapeHtml(item.model_name)}</div>
+              <div class="text-xs text-slate-600 truncate">${escapeHtml(item.color)} · <span class="text-slate-400">${cutLabel}</span></div>
+            </div>
+          </div>
+        </td>
+        <td class="py-3 px-3">
+          <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200 font-mono-custom text-xs font-bold text-slate-800">
+            ${escapeHtml(item.barcode)}
+          </span>
+        </td>
+        <td class="py-3 px-3 text-center text-xs text-slate-600 tabular-nums">
+          ${Number(item.pairs_per_grade) || 12} pares/cx
+        </td>
+        <td class="py-3 px-3 text-center">
+          <span class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold border tabular-nums ${qtyBadgeClass}">
+            ${qty} cx
+          </span>
+          <div class="text-[10px] text-slate-400 tabular-nums mt-0.5">${pairs} pares</div>
+        </td>
+        <td class="py-3 px-4 text-right">
+          <div class="inline-flex items-center justify-end gap-1.5 flex-wrap">
+            <button type="button" onclick="quickStockAdjust(${item.photo_id}, -1)"
+              class="w-7 h-7 rounded-md border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 text-xs font-bold transition"
+              data-tooltip="Dar saída de 1 caixa">-1</button>
+            <button type="button" onclick="quickStockAdjust(${item.photo_id}, 1)"
+              class="w-7 h-7 rounded-md border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 text-xs font-bold transition"
+              data-tooltip="Dar entrada de 1 caixa">+1</button>
+            <button type="button" onclick="openStockMovementModal(${item.photo_id})"
+              class="px-2.5 py-1.5 rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 text-xs font-semibold transition">
+              Movimentar
+            </button>
+            <button type="button" onclick="openBoxBarcodeLabelModal(${item.photo_id})"
+              class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-slate-900 text-white hover:bg-slate-800 text-xs font-semibold transition"
+              data-tooltip="Gerar e imprimir etiqueta de código de barras para colar na caixa">
+              ${ICONS.printer}
+              <span>Etiqueta Caixa</span>
+            </button>
+          </div>
+        </td>
+      </tr>
+    `;
+  }).join('');
+}
+
+function renderStockMovements() {
+  const container = document.getElementById('stockMovementsList');
+  if (!container) return;
+  const list = state.stockMovements || [];
+  if (!list.length) {
+    container.innerHTML = '<div class="p-4 text-center text-xs text-slate-400">Nenhuma movimentação registrada ainda.</div>';
+    return;
+  }
+
+  container.innerHTML = list.map(m => {
+    const isIn = m.movement_type === 'entrada';
+    const isAdj = m.movement_type === 'ajuste';
+    const badgeClass = isIn
+      ? 'bg-emerald-100 text-emerald-800'
+      : (isAdj ? 'bg-slate-200 text-slate-800' : 'bg-rose-100 text-rose-800');
+    const actionLabel = isIn
+      ? `+${m.quantity_boxes} cx`
+      : (isAdj ? `Ajuste: ${m.balance_after} cx` : `-${m.quantity_boxes} cx`);
+
+    return `
+      <div class="px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <span class="px-2 py-0.5 rounded font-bold tabular-nums shrink-0 ${badgeClass}">${actionLabel}</span>
+          <div class="min-w-0">
+            <span class="font-semibold text-slate-900">${escapeHtml(m.model_name || 'Produto')}</span>
+            <span class="text-slate-600">(${escapeHtml(m.color || '-')})</span>
+            ${m.barcode ? `<span class="ml-1 font-mono-custom text-[10px] text-slate-400">${escapeHtml(m.barcode)}</span>` : ''}
+            ${m.notes ? `<div class="text-[11px] text-slate-500 truncate">${escapeHtml(m.notes)}</div>` : ''}
+          </div>
+        </div>
+        <div class="flex items-center gap-3 text-[11px] text-slate-500 shrink-0">
+          <span>Saldo: <strong class="text-slate-800">${m.balance_after} cx</strong></span>
+          ${m.user_name ? `<span>· ${escapeHtml(m.user_name)}</span>` : ''}
+          <span>· ${escapeHtml(String(m.created_at || '').slice(0, 16))}</span>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+// ========================================================
+// GERADOR CODE 128B (PURO JS PARA ETIQUETAS DE CAIXA)
+// ========================================================
+const CODE128_PATTERNS = [
+  '212222','222122','222221','121223','121322','131222','122213','122312','132212','221213',
+  '221312','231212','112232','122132','122231','113222','123122','123221','223211','221132',
+  '221231','213212','223112','312131','311222','321122','321221','312212','322112','322211',
+  '212123','212321','232121','111323','131123','131321','112313','132113','132311','211313',
+  '231113','231311','112133','112331','132131','113123','113321','133121','313121','211331',
+  '231131','213113','213311','213131','311123','311321','331121','312113','312311','332111',
+  '314111','221411','431111','111224','111422','121124','121421','141122','141221','112214',
+  '112412','122114','122411','142112','142211','241211','221114','413111','241112','134111',
+  '111242','121142','121241','114212','124112','124211','411212','421112','421211','212141',
+  '214121','412121','111143','111341','131141','114113','114311','411113','411311','113141',
+  '114131','311141','411131','211412','211214','211232','2331112'
+];
+
+function encodeCode128B(text) {
+  const clean = String(text || '')
+    .trim()
+    .split('')
+    .filter(ch => {
+      const c = ch.charCodeAt(0);
+      return c >= 32 && c <= 126;
+    })
+    .join('') || 'SF000001';
+
+  const codes = [104]; // Start Code B
+  let checksum = 104;
+  for (let i = 0; i < clean.length; i++) {
+    const val = clean.charCodeAt(i) - 32;
+    codes.push(val);
+    checksum += val * (i + 1);
+  }
+  codes.push(checksum % 103);
+  codes.push(106); // Stop
+
+  const widths = codes.map(c => CODE128_PATTERNS[c]).join('');
+  return { text: clean, widths };
+}
+
+function renderCode128Svg(text, heightPx = 56, barWidthPx = 2) {
+  const { widths } = encodeCode128B(text);
+  let x = 10; // Quiet zone left
+  const rects = [];
+  for (let i = 0; i < widths.length; i++) {
+    const w = Number(widths[i]) * barWidthPx;
+    if (i % 2 === 0) {
+      rects.push(`<rect x="${x}" y="0" width="${w}" height="${heightPx}" fill="#000000" />`);
+    }
+    x += w;
+  }
+  const totalWidth = x + 10; // Quiet zone right
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalWidth} ${heightPx}" class="max-w-full h-14" preserveAspectRatio="xMidYMid meet" shape-rendering="crispEdges">${rects.join('')}</svg>`;
+}
+
+function openBoxBarcodeLabelModal(photoId) {
+  const item = state.stockItems.find(i => Number(i.photo_id) === Number(photoId));
+  if (!item) return;
+  state.activeBoxLabelItem = item;
+  document.getElementById('boxLabelBarcodeInput').value = item.barcode || '';
+  document.getElementById('boxLabelCopiesInput').value = '1';
+  updateBoxBarcodeLabelPreview();
+  openModal('modalBoxBarcodeLabel');
+}
+
+function updateBoxBarcodeLabelPreview() {
+  const item = state.activeBoxLabelItem;
+  if (!item) return;
+  const rawCode = document.getElementById('boxLabelBarcodeInput')?.value || item.barcode || 'SF000001';
+  const encoded = encodeCode128B(rawCode.toUpperCase());
+  const cutText = item.cut_type === 'alta' ? 'Cano Alto' : 'Baixa';
+
+  const modelEl = document.getElementById('boxPreviewModelName');
+  const metaEl = document.getElementById('boxPreviewMeta');
+  const svgWrap = document.getElementById('boxPreviewBarcodeSvgWrap');
+  const textEl = document.getElementById('boxPreviewBarcodeText');
+  const paperEl = document.getElementById('boxBarcodeLabelPreviewPaper');
+
+  if (modelEl) modelEl.textContent = item.model_name;
+  if (metaEl) metaEl.textContent = `${item.color} · ${cutText} · ${Number(item.pairs_per_grade) || 12} pares`;
+  if (svgWrap) svgWrap.innerHTML = renderCode128Svg(encoded.text, 54, 2);
+  if (textEl) textEl.textContent = encoded.text;
+
+  if (paperEl) {
+    const preset = document.getElementById('boxLabelSizePreset')?.value || '100x50';
+    const [wMm, hMm] = preset.split('x').map(Number);
+    const scale = 3.2;
+    paperEl.style.width = `${Math.max(220, Math.round(wMm * scale))}px`;
+    paperEl.style.minHeight = `${Math.max(115, Math.round(hMm * scale))}px`;
+  }
+}
+
+async function saveBoxBarcodeCodeFromModal() {
+  const item = state.activeBoxLabelItem;
+  if (!item) return;
+  const nextCode = String(document.getElementById('boxLabelBarcodeInput')?.value || '').trim().toUpperCase();
+  if (!nextCode) {
+    showToast('Digite um código de barras válido.', 'error');
+    return;
+  }
+  try {
+    const res = await fetch(`/api/stock/barcode/${item.photo_id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ barcode: nextCode })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.error || 'Erro ao salvar código de barras.', 'error');
+      return;
+    }
+    item.barcode = data.barcode;
+    document.getElementById('boxLabelBarcodeInput').value = data.barcode;
+    updateBoxBarcodeLabelPreview();
+    showToast(`Código ${data.barcode} salvo para ${item.model_name} (${item.color}).`);
+    await loadStock();
+  } catch (err) {
+    showToast('Erro de comunicação ao salvar código.', 'error');
+  }
+}
+
+function printBoxBarcodeLabels() {
+  const item = state.activeBoxLabelItem;
+  if (!item) return;
+  const preset = document.getElementById('boxLabelSizePreset')?.value || '100x50';
+  const [wMm, hMm] = preset.split('x').map(Number);
+  const copies = Math.max(1, Math.min(200, Number(document.getElementById('boxLabelCopiesInput')?.value) || 1));
+  const rawCode = String(document.getElementById('boxLabelBarcodeInput')?.value || item.barcode || 'SF000001').trim().toUpperCase();
+  const { text } = encodeCode128B(rawCode);
+  const svgMarkup = renderCode128Svg(text, hMm <= 35 ? 36 : 52, 2);
+  const cutText = item.cut_type === 'alta' ? 'CANO ALTO' : 'BAIXA';
+
+  const pages = [];
+  for (let i = 0; i < copies; i++) {
+    pages.push(`
+      <div class="sticker">
+        <div class="head">
+          <div class="title">${escapeHtml(item.model_name)}</div>
+          <div class="meta">${escapeHtml(item.color)} · ${cutText} · ${Number(item.pairs_per_grade) || 12}P</div>
+        </div>
+        <div class="barcode-box">${svgMarkup}</div>
+        <div class="code-text">${escapeHtml(text)}</div>
+      </div>
+    `);
+  }
+
+  const win = window.open('', '_blank', 'width=560,height=480');
+  if (!win) {
+    showToast('Permita pop-ups para imprimir etiquetas térmicas.', 'error');
+    return;
+  }
+
+  win.document.write(`<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <title>Etiqueta Caixa · ${escapeHtml(text)}</title>
+  <style>
+    @page { size: ${wMm}mm ${hMm}mm; margin: 0; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: Arial, Helvetica, sans-serif; color: #000; background: #fff; }
+    .sticker {
+      width: ${wMm}mm;
+      height: ${hMm}mm;
+      padding: 2.5mm 3mm;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      align-items: center;
+      text-align: center;
+      page-break-after: always;
+      overflow: hidden;
+    }
+    .sticker:last-child { page-break-after: auto; }
+    .head { width: 100%; border-bottom: 0.3mm solid #000; padding-bottom: 1mm; }
+    .title { font-size: ${hMm <= 35 ? '9pt' : '11pt'}; font-weight: 800; text-transform: uppercase; line-height: 1.1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .meta { font-size: ${hMm <= 35 ? '7pt' : '8pt'}; font-weight: 700; text-transform: uppercase; margin-top: 0.6mm; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .barcode-box { width: 100%; flex: 1; display: flex; align-items: center; justify-content: center; padding: 1mm 0; }
+    .barcode-box svg { max-width: 100%; max-height: ${hMm <= 35 ? '11mm' : '17mm'}; width: auto; height: auto; }
+    .code-text { font-family: "Courier New", monospace; font-size: ${hMm <= 35 ? '8pt' : '9.5pt'}; font-weight: 700; letter-spacing: 1.5px; }
+  </style>
+</head>
+<body>${pages.join('')}</body>
+</html>`);
+  win.document.close();
+  win.focus();
+  setTimeout(() => { win.print(); }, 250);
+}
+
+function downloadBoxBarcodeZpl() {
+  const item = state.activeBoxLabelItem;
+  if (!item) return;
+  const preset = document.getElementById('boxLabelSizePreset')?.value || '100x50';
+  const [wMm, hMm] = preset.split('x').map(Number);
+  const copies = Math.max(1, Math.min(200, Number(document.getElementById('boxLabelCopiesInput')?.value) || 1));
+  const rawCode = String(document.getElementById('boxLabelBarcodeInput')?.value || item.barcode || 'SF000001').trim().toUpperCase();
+  const { text } = encodeCode128B(rawCode);
+  const pw = Math.round(wMm * 8);
+  const ll = Math.round(hMm * 8);
+  const usableW = Math.max(160, pw - 40);
+  const cutText = item.cut_type === 'alta' ? 'CANO ALTO' : 'BAIXA';
+  const metaLine = `${sanitizeZplText(item.color)} - ${cutText} - ${Number(item.pairs_per_grade) || 12}P`;
+  const barH = Math.max(55, Math.round(ll * 0.34));
+
+  const zpl = [
+    '^XA',
+    '^CI28',
+    `^PW${pw}`,
+    `^LL${ll}`,
+    '^LH0,0',
+    `^FO20,${Math.round(ll * 0.08)}^A0N,${Math.round(ll * 0.11)},${Math.round(ll * 0.11)}^FB${usableW},1,0,C,0^FD${sanitizeZplText(item.model_name.toUpperCase())}^FS`,
+    `^FO20,${Math.round(ll * 0.23)}^A0N,${Math.round(ll * 0.08)},${Math.round(ll * 0.08)}^FB${usableW},1,0,C,0^FD${metaLine}^FS`,
+    `^BY2,2,${barH}`,
+    `^FO${Math.max(24, Math.round(pw * 0.15))},${Math.round(ll * 0.38)}^BCN,${barH},Y,N,N^FD${text}^FS`,
+    `^PQ${copies},0,1,Y`,
+    '^XZ'
+  ].join('\r\n');
+
+  const blob = new Blob([zpl], { type: 'text/plain;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `caixa_${text.toLowerCase()}.zpl`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+  showToast(`ZPL de código de barras gerado para ${copies} etiqueta(s).`);
+}

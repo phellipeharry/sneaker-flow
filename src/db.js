@@ -1,4 +1,5 @@
 const { DatabaseSync } = require('node:sqlite');
+const crypto = require('node:crypto');
 const path = require('node:path');
 const fs = require('node:fs');
 
@@ -29,6 +30,15 @@ function initDatabase() {
     CREATE TABLE IF NOT EXISTS settings (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      username TEXT NOT NULL UNIQUE,
+      display_name TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'operador',
+      created_at TEXT DEFAULT (datetime('now', 'localtime'))
     );
 
     CREATE TABLE IF NOT EXISTS contacts (
@@ -78,8 +88,27 @@ function initDatabase() {
       url TEXT NOT NULL,
       is_primary INTEGER DEFAULT 0,
       cost_price REAL DEFAULT NULL,
+      barcode TEXT,
+      stock_boxes INTEGER NOT NULL DEFAULT 0,
       created_at TEXT DEFAULT (datetime('now', 'localtime')),
       FOREIGN KEY(model_id) REFERENCES models(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS stock_movements (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      photo_id INTEGER NOT NULL,
+      model_id INTEGER NOT NULL,
+      movement_type TEXT NOT NULL CHECK(movement_type IN ('entrada', 'saida', 'ajuste')),
+      quantity_boxes INTEGER NOT NULL,
+      balance_after INTEGER NOT NULL DEFAULT 0,
+      order_id INTEGER,
+      user_id INTEGER,
+      notes TEXT,
+      created_at TEXT DEFAULT (datetime('now', 'localtime')),
+      FOREIGN KEY(photo_id) REFERENCES model_photos(id) ON DELETE CASCADE,
+      FOREIGN KEY(model_id) REFERENCES models(id) ON DELETE CASCADE,
+      FOREIGN KEY(order_id) REFERENCES orders(id) ON DELETE SET NULL,
+      FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE SET NULL
     );
 
     CREATE TABLE IF NOT EXISTS price_history (
@@ -97,6 +126,7 @@ function initDatabase() {
     CREATE TABLE IF NOT EXISTS orders (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       customer_id INTEGER NOT NULL,
+      user_id INTEGER,
       dispatch_friday TEXT NOT NULL,
       order_date TEXT DEFAULT (date('now', 'localtime')),
       total_amount REAL DEFAULT 0,
@@ -106,12 +136,14 @@ function initDatabase() {
       is_dispatched INTEGER DEFAULT 0,
       list_generated INTEGER DEFAULT 0,
       label_generated INTEGER DEFAULT 0,
+      stock_deducted INTEGER DEFAULT 0,
       total_cost REAL DEFAULT 0,
       total_profit REAL DEFAULT 0,
       discount REAL DEFAULT 0,
       notes TEXT,
       created_at TEXT DEFAULT (datetime('now', 'localtime')),
-      FOREIGN KEY(customer_id) REFERENCES contacts(id) ON DELETE RESTRICT
+      FOREIGN KEY(customer_id) REFERENCES contacts(id) ON DELETE RESTRICT,
+      FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE SET NULL
     );
 
     CREATE TABLE IF NOT EXISTS order_items (
@@ -266,12 +298,75 @@ function migrateSchema() {
   if (!orderCols.includes('discount')) {
     db.exec("ALTER TABLE orders ADD COLUMN discount REAL DEFAULT 0;");
   }
+  if (!orderCols.includes('user_id')) {
+    db.exec("ALTER TABLE orders ADD COLUMN user_id INTEGER;");
+  }
+  if (!orderCols.includes('stock_deducted')) {
+    db.exec("ALTER TABLE orders ADD COLUMN stock_deducted INTEGER DEFAULT 0;");
+  }
+
+  // Ensure users table exists and seed 2 generic editable profiles once
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      username TEXT NOT NULL UNIQUE,
+      display_name TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'operador',
+      created_at TEXT DEFAULT (datetime('now', 'localtime'))
+    );
+  `);
+  ensureDefaultUsers();
+
+  // Backfill existing orders without user_id to the primary profile
+  const primaryUser = db.prepare('SELECT id FROM users ORDER BY id ASC LIMIT 1').get();
+  if (primaryUser) {
+    db.prepare('UPDATE orders SET user_id = ? WHERE user_id IS NULL').run(primaryUser.id);
+  }
 
   // Ensure new columns exist in model_photos
   const photoInfo = db.prepare("PRAGMA table_info(model_photos)").all();
   const photoCols = photoInfo.map(c => c.name);
   if (!photoCols.includes('cost_price')) {
     db.exec("ALTER TABLE model_photos ADD COLUMN cost_price REAL DEFAULT NULL;");
+  }
+  if (!photoCols.includes('barcode')) {
+    db.exec("ALTER TABLE model_photos ADD COLUMN barcode TEXT;");
+  }
+  if (!photoCols.includes('stock_boxes')) {
+    db.exec("ALTER TABLE model_photos ADD COLUMN stock_boxes INTEGER NOT NULL DEFAULT 0;");
+  }
+
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_model_photos_barcode
+    ON model_photos(barcode)
+    WHERE barcode IS NOT NULL AND TRIM(barcode) != '';
+  `);
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS stock_movements (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      photo_id INTEGER NOT NULL,
+      model_id INTEGER NOT NULL,
+      movement_type TEXT NOT NULL CHECK(movement_type IN ('entrada', 'saida', 'ajuste')),
+      quantity_boxes INTEGER NOT NULL,
+      balance_after INTEGER NOT NULL DEFAULT 0,
+      order_id INTEGER,
+      user_id INTEGER,
+      notes TEXT,
+      created_at TEXT DEFAULT (datetime('now', 'localtime')),
+      FOREIGN KEY(photo_id) REFERENCES model_photos(id) ON DELETE CASCADE,
+      FOREIGN KEY(model_id) REFERENCES models(id) ON DELETE CASCADE,
+      FOREIGN KEY(order_id) REFERENCES orders(id) ON DELETE SET NULL,
+      FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE SET NULL
+    );
+  `);
+
+  backfillVariationBarcodes();
+
+  const autoDeductSetting = db.prepare("SELECT value FROM settings WHERE key = 'auto_deduct_stock_on_dispatch'").get();
+  if (!autoDeductSetting) {
+    db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('auto_deduct_stock_on_dispatch', '0')").run();
   }
 
   // Ensure new columns exist in order_items
@@ -485,10 +580,173 @@ function seedInitialData() {
 
   // Mark seed as completed so no mock data will ever be automatically inserted again
   db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('initial_seed_completed', '1')").run();
+
+  const primaryUser = db.prepare('SELECT id FROM users ORDER BY id ASC LIMIT 1').get();
+  if (primaryUser) {
+    db.prepare('UPDATE orders SET user_id = ? WHERE user_id IS NULL').run(primaryUser.id);
+  }
+  backfillVariationBarcodes();
+}
+
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(String(password || ''), salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function verifyPassword(password, storedHash) {
+  if (!storedHash || !String(storedHash).includes(':')) return false;
+  const [salt, keyHex] = String(storedHash).split(':');
+  if (!salt || !keyHex) return false;
+  try {
+    const derived = crypto.scryptSync(String(password || ''), salt, 64);
+    const keyBuf = Buffer.from(keyHex, 'hex');
+    if (derived.length !== keyBuf.length) return false;
+    return crypto.timingSafeEqual(derived, keyBuf);
+  } catch {
+    return false;
+  }
+}
+
+function getAuthSecret() {
+  const existing = db.prepare("SELECT value FROM settings WHERE key = 'auth_secret'").get();
+  if (existing && existing.value) return existing.value;
+  const generated = crypto.randomBytes(32).toString('hex');
+  db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('auth_secret', ?)").run(generated);
+  return generated;
+}
+
+function ensureDefaultUsers() {
+  const count = db.prepare('SELECT COUNT(*) AS count FROM users').get()?.count || 0;
+  if (count === 0) {
+    const insertUser = db.prepare(`
+      INSERT INTO users (username, display_name, password_hash, role)
+      VALUES (?, ?, ?, ?)
+    `);
+    insertUser.run('perfil1', 'Perfil 1', hashPassword('1234'), 'admin');
+    insertUser.run('perfil2', 'Perfil 2', hashPassword('1234'), 'operador');
+  }
+}
+
+function generateUniqueBarcodeForPhoto(photoId) {
+  let candidate = `SF${String(photoId).padStart(6, '0')}`;
+  let suffix = 1;
+  while (db.prepare('SELECT id FROM model_photos WHERE barcode = ? AND id != ?').get(candidate, photoId)) {
+    candidate = `SF${String(photoId).padStart(6, '0')}${suffix}`;
+    suffix += 1;
+  }
+  return candidate;
+}
+
+function backfillVariationBarcodes() {
+  const missing = db.prepare("SELECT id FROM model_photos WHERE barcode IS NULL OR TRIM(barcode) = ''").all();
+  if (!missing.length) return;
+  const updateStmt = db.prepare('UPDATE model_photos SET barcode = ? WHERE id = ?');
+  missing.forEach(row => {
+    updateStmt.run(generateUniqueBarcodeForPhoto(row.id), row.id);
+  });
+}
+
+function applyStockMovement({ photoId, movementType, quantityBoxes, orderId = null, userId = null, notes = '' }) {
+  const photo = db.prepare(`
+    SELECT mp.*, m.name AS model_name, m.brand AS model_brand, COALESCE(m.pairs_per_grade, 12) AS pairs_per_grade
+    FROM model_photos mp
+    JOIN models m ON mp.model_id = m.id
+    WHERE mp.id = ?
+  `).get(Number(photoId));
+  if (!photo) {
+    throw new Error('Variação de produto não encontrada no estoque.');
+  }
+
+  const currentStock = Number(photo.stock_boxes) || 0;
+  const rawQty = Number(quantityBoxes);
+  if (isNaN(rawQty) || rawQty < 0) {
+    throw new Error('Quantidade de caixas inválida.');
+  }
+
+  let newBalance = currentStock;
+  let loggedQty = Math.round(rawQty);
+
+  if (movementType === 'entrada') {
+    if (loggedQty <= 0) throw new Error('Quantidade de entrada deve ser maior que zero.');
+    newBalance = currentStock + loggedQty;
+  } else if (movementType === 'saida') {
+    if (loggedQty <= 0) throw new Error('Quantidade de saída deve ser maior que zero.');
+    newBalance = Math.max(0, currentStock - loggedQty);
+  } else if (movementType === 'ajuste') {
+    newBalance = Math.max(0, loggedQty);
+  } else {
+    throw new Error('Tipo de movimentação inválido.');
+  }
+
+  db.prepare('UPDATE model_photos SET stock_boxes = ? WHERE id = ?').run(newBalance, photo.id);
+  const res = db.prepare(`
+    INSERT INTO stock_movements (photo_id, model_id, movement_type, quantity_boxes, balance_after, order_id, user_id, notes)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(photo.id, photo.model_id, movementType, loggedQty, newBalance, orderId, userId, notes || '');
+
+  return {
+    movement_id: res.lastInsertRowid,
+    photo_id: photo.id,
+    model_id: photo.model_id,
+    model_name: photo.model_name,
+    color: photo.color,
+    barcode: photo.barcode,
+    previous_stock: currentStock,
+    stock_boxes: newBalance,
+    movement_type: movementType,
+    quantity_boxes: loggedQty
+  };
+}
+
+function applyOrderDispatchStockDeduction(orderId, userId = null) {
+  const autoSetting = db.prepare("SELECT value FROM settings WHERE key = 'auto_deduct_stock_on_dispatch'").get();
+  if (!autoSetting || autoSetting.value !== '1') {
+    return { skipped: true, reason: 'disabled', deducted_items: 0 };
+  }
+
+  const order = db.prepare('SELECT id, is_dispatched, COALESCE(stock_deducted, 0) AS stock_deducted FROM orders WHERE id = ?').get(orderId);
+  if (!order || order.is_dispatched !== 1 || order.stock_deducted === 1) {
+    return { skipped: true, reason: 'already_or_not_dispatched', deducted_items: 0 };
+  }
+
+  const items = db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(orderId);
+  let deductedCount = 0;
+
+  items.forEach(item => {
+    if (!item.model_id) return;
+    const targetColor = String(item.color || '').trim().toLowerCase();
+    let photo = db.prepare(
+      'SELECT id FROM model_photos WHERE model_id = ? AND LOWER(TRIM(color)) = ? ORDER BY is_primary DESC, id ASC LIMIT 1'
+    ).get(item.model_id, targetColor);
+
+    if (!photo) {
+      const compactColor = targetColor.replace(/\s+/g, '');
+      photo = db.prepare(
+        "SELECT id FROM model_photos WHERE model_id = ? AND REPLACE(LOWER(TRIM(color)), ' ', '') = ? ORDER BY is_primary DESC, id ASC LIMIT 1"
+      ).get(item.model_id, compactColor);
+    }
+
+    if (photo) {
+      applyStockMovement({
+        photoId: photo.id,
+        movementType: 'saida',
+        quantityBoxes: Math.max(1, Number(item.quantity) || 1),
+        orderId,
+        userId,
+        notes: `Baixa automática · Despacho Pedido #${orderId}`
+      });
+      deductedCount += 1;
+    }
+  });
+
+  db.prepare('UPDATE orders SET stock_deducted = 1 WHERE id = ?').run(orderId);
+  return { skipped: false, deducted_items: deductedCount };
 }
 
 function clearSampleData() {
   db.exec(`
+    DELETE FROM stock_movements;
     DELETE FROM order_items;
     DELETE FROM orders;
     DELETE FROM model_suppliers;
@@ -498,6 +756,7 @@ function clearSampleData() {
     DELETE FROM contacts;
     INSERT OR REPLACE INTO settings (key, value) VALUES ('initial_seed_completed', '1');
   `);
+  ensureDefaultUsers();
 }
 
 function checkpointDatabase() {
@@ -668,5 +927,13 @@ module.exports = {
   restoreDatabase,
   getOrderPaymentSummary,
   recordOrderPayment,
-  deleteOrderPayment
+  deleteOrderPayment,
+  hashPassword,
+  verifyPassword,
+  getAuthSecret,
+  ensureDefaultUsers,
+  generateUniqueBarcodeForPhoto,
+  backfillVariationBarcodes,
+  applyStockMovement,
+  applyOrderDispatchStockDeduction
 };
