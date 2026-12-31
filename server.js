@@ -77,13 +77,36 @@ function parseBody(req) {
   });
 }
 
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()'
+};
+
+const loginRateLimitMap = new Map();
+const MAX_LOGIN_FAILURES = 5;
+const LOGIN_LOCKOUT_MS = 10 * 60 * 1000;
+
+function getClientIp(req) {
+  const cfIp = req.headers['cf-connecting-ip'];
+  if (cfIp) return String(cfIp).trim();
+  const xff = req.headers['x-forwarded-for'];
+  if (xff) return String(xff).split(',')[0].trim();
+  return req.socket?.remoteAddress || 'unknown';
+}
+
+function isSecureRequest(req) {
+  const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  const cfVisitor = String(req.headers['cf-visitor'] || '').toLowerCase();
+  return proto === 'https' || cfVisitor.includes('https') || Boolean(req.socket?.encrypted);
+}
+
 // Helper to send JSON response
 function sendJSON(res, statusCode, data, extraHeaders = {}) {
   res.writeHead(statusCode, {
+    ...SECURITY_HEADERS,
     'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
     ...extraHeaders
   });
   res.end(JSON.stringify(data));
@@ -145,8 +168,8 @@ function getSessionUser(req) {
   return verifySessionToken(cookies.sf_session);
 }
 
-function buildSessionCookieHeader(token, maxAgeSeconds = 2592000) {
-  return `sf_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}`;
+function buildSessionCookieHeader(token, maxAgeSeconds = 2592000, isSecure = false) {
+  return `sf_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${isSecure ? '; Secure' : ''}`;
 }
 
 // Helper to send errors
@@ -226,13 +249,9 @@ const server = http.createServer(async (req, res) => {
   const pathname = parsedUrl.pathname;
   const method = req.method;
 
-  // Handle CORS preflight
+  // Handle CORS preflight (same-origin only)
   if (method === 'OPTIONS') {
-    res.writeHead(204, {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type'
-    });
+    res.writeHead(204, { ...SECURITY_HEADERS });
     return res.end();
   }
 
@@ -253,6 +272,14 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/auth/login' && method === 'POST') {
+      const clientIp = getClientIp(req);
+      const now = Date.now();
+      const rateEntry = loginRateLimitMap.get(clientIp);
+      if (rateEntry && rateEntry.lockedUntil && now < rateEntry.lockedUntil) {
+        const waitMin = Math.max(1, Math.ceil((rateEntry.lockedUntil - now) / 60000));
+        return sendError(res, 429, `Muitas tentativas incorretas. Aguarde ${waitMin} minuto(s) e tente novamente.`);
+      }
+
       const body = await parseBody(req);
       const password = String(body.password || '');
       let user = null;
@@ -263,8 +290,16 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (!user || !verifyPassword(password, user.password_hash)) {
+        const nextCount = (rateEntry && (!rateEntry.lockedUntil || now >= rateEntry.lockedUntil) ? rateEntry.count : 0) + 1;
+        if (nextCount >= MAX_LOGIN_FAILURES) {
+          loginRateLimitMap.set(clientIp, { count: nextCount, lockedUntil: now + LOGIN_LOCKOUT_MS });
+          return sendError(res, 429, 'Muitas tentativas incorretas. Acesso temporariamente bloqueado por 10 minutos.');
+        }
+        loginRateLimitMap.set(clientIp, { count: nextCount, lockedUntil: 0 });
         return sendError(res, 401, 'Perfil ou senha inválidos.');
       }
+
+      loginRateLimitMap.delete(clientIp);
 
       const safeUser = {
         id: user.id,
@@ -274,13 +309,13 @@ const server = http.createServer(async (req, res) => {
       };
       const token = createSessionToken(safeUser);
       return sendJSON(res, 200, { success: true, user: safeUser }, {
-        'Set-Cookie': buildSessionCookieHeader(token)
+        'Set-Cookie': buildSessionCookieHeader(token, 2592000, isSecureRequest(req))
       });
     }
 
     if (pathname === '/api/auth/logout' && method === 'POST') {
       return sendJSON(res, 200, { success: true }, {
-        'Set-Cookie': buildSessionCookieHeader('', 0)
+        'Set-Cookie': buildSessionCookieHeader('', 0, isSecureRequest(req))
       });
     }
 
@@ -2295,14 +2330,19 @@ const server = http.createServer(async (req, res) => {
       const filePath = path.join(PUBLIC_DIR, relativePath);
 
       // Security check: prevent directory traversal
-      if (!filePath.startsWith(PUBLIC_DIR)) {
+      if (!filePath.startsWith(PUBLIC_DIR + path.sep)) {
         return sendError(res, 403, 'Acesso Proibido');
+      }
+
+      // Require authentication for private uploaded images and payment receipts
+      if (filePath.startsWith(UPLOADS_DIR + path.sep) && !currentUser) {
+        return sendError(res, 401, 'Autenticação necessária para acessar este arquivo.');
       }
 
       if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
         const ext = path.extname(filePath).toLowerCase();
         const contentType = MIME_TYPES[ext] || 'application/octet-stream';
-        res.writeHead(200, { 'Content-Type': contentType });
+        res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': contentType });
         const stream = fs.createReadStream(filePath);
         return stream.pipe(res);
       }
