@@ -1012,7 +1012,7 @@ function maskPct(val) {
   return state.dashboardPrivacy ? '••%' : `${val}%`;
 }
 
-// --- HOLIDAY CALENDAR (BRAZIL & ARGENTINA) ---
+// --- HOLIDAY CALENDAR & RECESS PERIODS ---
 const MONTH_NAMES_PT = [
   'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
   'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'
@@ -1052,49 +1052,133 @@ function toIsoDateKey(dateObj) {
   return `${y}-${m}-${d}`;
 }
 
-function getHolidaysForYear(year, includeArgentina = true) {
+function getHolidaysForYear(year) {
   const list = [];
-  const add = (month, day, name, country) => {
+  const add = (month, day, name) => {
     const dt = new Date(year, month - 1, day);
-    list.push({ date: toIsoDateKey(dt), day, month, name, country });
+    list.push({ date: toIsoDateKey(dt), day, month, name });
   };
-  const addDateObj = (dt, name, country) => {
-    list.push({ date: toIsoDateKey(dt), day: dt.getDate(), month: dt.getMonth() + 1, name, country });
+  const addDateObj = (dt, name) => {
+    list.push({ date: toIsoDateKey(dt), day: dt.getDate(), month: dt.getMonth() + 1, name });
   };
 
-  add(1, 1, 'Confraternização Universal (Ano Novo)', 'BR');
-  add(4, 21, 'Tiradentes', 'BR');
-  add(5, 1, 'Dia do Trabalho', 'BR');
-  add(9, 7, 'Independência do Brasil', 'BR');
-  add(10, 12, 'Nossa Senhora Aparecida', 'BR');
-  add(11, 2, 'Finados', 'BR');
-  add(11, 15, 'Proclamação da República', 'BR');
-  add(11, 20, 'Dia Nacional de Zumbi e da Consciência Negra', 'BR');
-  add(12, 25, 'Natal', 'BR');
+  add(1, 1, 'Confraternização Universal (Ano Novo)');
+  add(4, 21, 'Tiradentes');
+  add(5, 1, 'Dia do Trabalho');
+  add(9, 7, 'Independência do Brasil');
+  add(10, 12, 'Nossa Senhora Aparecida');
+  add(11, 2, 'Finados');
+  add(11, 15, 'Proclamação da República');
+  add(11, 20, 'Dia Nacional de Zumbi e da Consciência Negra');
+  add(12, 25, 'Natal');
 
   const easter = computeEasterSunday(year);
-  addDateObj(addCalendarDays(easter, -48), 'Carnaval (Segunda-feira)', 'BR');
-  addDateObj(addCalendarDays(easter, -47), 'Carnaval (Terça-feira)', 'BR');
-  addDateObj(addCalendarDays(easter, -2), 'Sexta-feira Santa', 'BR');
-  addDateObj(easter, 'Páscoa', 'BR');
-  addDateObj(addCalendarDays(easter, 60), 'Corpus Christi', 'BR');
-
-  if (includeArgentina) {
-    add(1, 1, 'Año Nuevo (Argentina)', 'AR');
-    add(3, 24, 'Día de la Memoria por la Verdad y la Justicia', 'AR');
-    add(4, 2, 'Día del Veterano y Caídos en Malvinas', 'AR');
-    add(5, 1, 'Día del Trabajador (Argentina)', 'AR');
-    add(5, 25, 'Día de la Revolución de Mayo', 'AR');
-    add(6, 20, 'Paso a la Inmortalidad del Gral. Belgrano', 'AR');
-    add(7, 9, 'Día de la Independencia (Argentina)', 'AR');
-    add(12, 8, 'Inmaculada Concepción de María', 'AR');
-    add(12, 25, 'Navidad (Argentina)', 'AR');
-    addDateObj(addCalendarDays(easter, -48), 'Carnaval (Argentina)', 'AR');
-    addDateObj(addCalendarDays(easter, -47), 'Carnaval (Argentina)', 'AR');
-    addDateObj(addCalendarDays(easter, -2), 'Viernes Santo (Argentina)', 'AR');
-  }
+  addDateObj(addCalendarDays(easter, -48), 'Carnaval (Segunda-feira)');
+  addDateObj(addCalendarDays(easter, -47), 'Carnaval (Terça-feira)');
+  addDateObj(addCalendarDays(easter, -46), 'Quarta-feira de Cinzas');
+  addDateObj(addCalendarDays(easter, -2), 'Sexta-feira Santa');
+  addDateObj(easter, 'Páscoa');
+  addDateObj(addCalendarDays(easter, 60), 'Corpus Christi');
 
   return list;
+}
+
+function getSavedCustomRecesses() {
+  try {
+    const raw = state.settings?.calendar_recesses;
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function getRecessPeriodsForYear(year) {
+  const easter = computeEasterSunday(year);
+  const carnivalStart = toIsoDateKey(addCalendarDays(easter, -50)); // Sábado de Carnaval
+  const carnivalEnd = toIsoDateKey(addCalendarDays(easter, -46));   // Quarta de Cinzas
+
+  const builtIn = [
+    { id: `builtin-ny-${year}`, label: 'Recesso de Fim de Ano / Ano Novo', start: `${year}-01-01`, end: `${year}-01-04`, custom: false },
+    { id: `builtin-carnival-${year}`, label: 'Semana de Recesso (Carnaval)', start: carnivalStart, end: carnivalEnd, custom: false },
+    { id: `builtin-eoy-${year}`, label: 'Recesso de Fim de Ano / Férias Coletivas', start: `${year}-12-21`, end: `${year}-12-31`, custom: false }
+  ];
+
+  const custom = getSavedCustomRecesses().map((r, idx) => ({
+    id: r.id || `custom-${idx}`,
+    label: r.label || 'Semana de Recesso',
+    start: r.start,
+    end: r.end,
+    custom: true
+  })).filter(r => r.start && r.end);
+
+  return [...builtIn, ...custom];
+}
+
+function toggleCustomRecessForm(forceState) {
+  const box = document.getElementById('calendarCustomRecessBox');
+  if (!box) return;
+  const show = forceState !== undefined ? forceState : box.classList.contains('hidden');
+  box.classList.toggle('hidden', !show);
+  if (show) {
+    const todayIso = toIsoDateKey(new Date());
+    const startEl = document.getElementById('calRecessStart');
+    const endEl = document.getElementById('calRecessEnd');
+    if (startEl && !startEl.value) startEl.value = todayIso;
+    if (endEl && !endEl.value) endEl.value = todayIso;
+    document.getElementById('calRecessLabel')?.focus();
+  }
+}
+
+async function addCustomRecessPeriod() {
+  const label = document.getElementById('calRecessLabel')?.value.trim() || 'Semana de Recesso';
+  const start = document.getElementById('calRecessStart')?.value || '';
+  const end = document.getElementById('calRecessEnd')?.value || '';
+  if (!start || !end || end < start) {
+    showToast('Informe data de início e término válidas para o recesso.', 'error');
+    return;
+  }
+
+  const list = getSavedCustomRecesses();
+  list.push({ id: `rec_${Date.now()}`, label, start, end });
+  const serialized = JSON.stringify(list);
+
+  try {
+    const res = await fetch('/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ calendar_recesses: serialized })
+    });
+    if (res.ok) {
+      state.settings.calendar_recesses = serialized;
+      document.getElementById('calRecessLabel').value = '';
+      toggleCustomRecessForm(false);
+      renderHolidayCalendar();
+      showToast('Período de recesso adicionado ao calendário.');
+    }
+  } catch {
+    showToast('Erro ao salvar recesso.', 'error');
+  }
+}
+
+async function deleteCustomRecessPeriod(recessId) {
+  const next = getSavedCustomRecesses().filter(r => r.id !== recessId);
+  const serialized = JSON.stringify(next);
+  try {
+    const res = await fetch('/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ calendar_recesses: serialized })
+    });
+    if (res.ok) {
+      state.settings.calendar_recesses = serialized;
+      renderHolidayCalendar();
+      showToast('Período de recesso removido.');
+    }
+  } catch {
+    showToast('Erro ao remover recesso.', 'error');
+  }
 }
 
 function openHolidayCalendarModal() {
@@ -1117,20 +1201,24 @@ function renderHolidayCalendar() {
   const year = holidayCalendarDate.getFullYear();
   const monthIdx = holidayCalendarDate.getMonth();
   const month = monthIdx + 1;
-  const includeArg = document.getElementById('calShowArgentinaHolidays')?.checked !== false;
 
   const labelEl = document.getElementById('holidayCalendarMonthLabel');
   if (labelEl) labelEl.textContent = `${MONTH_NAMES_PT[monthIdx]} ${year}`;
 
-  const holidays = getHolidaysForYear(year, includeArg).filter(h => h.month === month);
+  const holidays = getHolidaysForYear(year).filter(h => h.month === month);
   const byDate = new Map();
   holidays.forEach(h => {
     if (!byDate.has(h.date)) byDate.set(h.date, []);
     byDate.get(h.date).push(h);
   });
 
-  const firstDayWeekday = new Date(year, monthIdx, 1).getDay();
+  const allRecesses = getRecessPeriodsForYear(year);
+  const monthStartIso = `${year}-${String(month).padStart(2, '0')}-01`;
   const daysInMonth = new Date(year, monthIdx + 1, 0).getDate();
+  const monthEndIso = `${year}-${String(month).padStart(2, '0')}-${String(daysInMonth).padStart(2, '0')}`;
+  const monthRecesses = allRecesses.filter(r => r.start <= monthEndIso && r.end >= monthStartIso);
+
+  const firstDayWeekday = new Date(year, monthIdx, 1).getDay();
   const todayKey = toIsoDateKey(new Date());
 
   const cells = [];
@@ -1144,24 +1232,26 @@ function renderHolidayCalendar() {
     const isToday = key === todayKey;
     const isFriday = dt.getDay() === 5;
     const dayHolidays = byDate.get(key) || [];
-    const hasBr = dayHolidays.some(h => h.country === 'BR');
-    const hasAr = dayHolidays.some(h => h.country === 'AR');
+    const dayRecess = allRecesses.find(r => key >= r.start && key <= r.end);
+    const hasHoliday = dayHolidays.length > 0;
+    const hasRecess = Boolean(dayRecess);
 
     let bgClass = 'bg-white hover:bg-slate-50';
     if (isToday) bgClass = 'bg-slate-900 text-white';
-    else if (hasBr) bgClass = 'bg-rose-50/80 hover:bg-rose-100/70';
-    else if (hasAr) bgClass = 'bg-sky-50/80 hover:bg-sky-100/70';
+    else if (hasHoliday) bgClass = 'bg-rose-50/80 hover:bg-rose-100/70';
+    else if (hasRecess) bgClass = 'bg-amber-50/80 hover:bg-amber-100/60';
     else if (isFriday) bgClass = 'bg-blue-50/50 hover:bg-blue-50';
 
     const tooltipText = [
       isToday ? 'Hoje' : '',
       isFriday ? 'Sexta de Despacho' : '',
-      ...dayHolidays.map(h => `${h.country}: ${h.name}`)
+      ...dayHolidays.map(h => `Feriado: ${h.name}`),
+      dayRecess ? `Recesso: ${dayRecess.label}` : ''
     ].filter(Boolean).join(' · ');
 
     const dots = [
-      hasBr ? '<span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span>' : '',
-      hasAr ? '<span class="w-1.5 h-1.5 rounded-full bg-sky-500"></span>' : '',
+      hasHoliday ? '<span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span>' : '',
+      hasRecess ? '<span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span>' : '',
       isFriday ? '<span class="w-1.5 h-1.5 rounded-full bg-blue-500"></span>' : ''
     ].filter(Boolean).join('');
 
@@ -1169,12 +1259,16 @@ function renderHolidayCalendar() {
       <div class="h-14 sm:h-16 p-1.5 flex flex-col justify-between transition ${bgClass}"
         ${tooltipText ? `data-tooltip="${escapeHtml(tooltipText)}"` : ''}>
         <div class="flex items-center justify-between">
-          <span class="text-xs font-semibold tabular-nums ${isToday ? 'text-white' : hasBr ? 'text-rose-800' : hasAr ? 'text-sky-800' : 'text-slate-800'}">${day}</span>
+          <span class="text-xs font-semibold tabular-nums ${isToday ? 'text-white' : hasHoliday ? 'text-rose-800' : hasRecess ? 'text-amber-800' : 'text-slate-800'}">${day}</span>
           ${dots ? `<div class="flex items-center gap-0.5">${dots}</div>` : ''}
         </div>
         ${dayHolidays[0] ? `
-          <span class="text-[9px] leading-tight font-semibold truncate ${isToday ? 'text-slate-200' : hasBr ? 'text-rose-700' : 'text-sky-700'}">
+          <span class="text-[9px] leading-tight font-semibold truncate ${isToday ? 'text-slate-200' : 'text-rose-700'}">
             ${escapeHtml(dayHolidays[0].name)}
+          </span>
+        ` : hasRecess ? `
+          <span class="text-[9px] leading-tight font-semibold truncate ${isToday ? 'text-amber-200' : 'text-amber-700'}">
+            Recesso
           </span>
         ` : isFriday ? `
           <span class="text-[9px] leading-tight font-medium ${isToday ? 'text-slate-300' : 'text-blue-600'}">Despacho</span>
@@ -1188,28 +1282,41 @@ function renderHolidayCalendar() {
 
   const listEl = document.getElementById('holidayCalendarMonthList');
   if (listEl) {
-    if (holidays.length === 0) {
-      listEl.innerHTML = '<div class="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-500 text-center">Nenhum feriado registrado neste mês.</div>';
-    } else {
-      const sorted = [...holidays].sort((a, b) => a.day - b.day);
-      listEl.innerHTML = sorted.map(h => {
-        const dt = new Date(year, h.month - 1, h.day);
-        const isFri = dt.getDay() === 5;
-        const badgeCls = h.country === 'BR'
-          ? 'bg-rose-50 text-rose-700 border-rose-200'
-          : 'bg-sky-50 text-sky-700 border-sky-200';
-        return `
-          <div class="px-3 py-2 rounded-lg border border-slate-200 bg-white flex items-center justify-between gap-3 text-xs">
-            <div class="flex items-center gap-2.5 min-w-0">
-              <span class="px-1.5 py-0.5 rounded text-[10px] font-bold border ${badgeCls} shrink-0">${h.country}</span>
-              <span class="font-semibold text-slate-900 tabular-nums shrink-0">${String(h.day).padStart(2, '0')}/${String(h.month).padStart(2, '0')} (${WEEKDAY_NAMES_PT[dt.getDay()]})</span>
-              <span class="text-slate-700 truncate">${escapeHtml(h.name)}</span>
-            </div>
-            ${isFri ? '<span class="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold shrink-0">Cai na Sexta de Despacho</span>' : ''}
+    const entries = [];
+    holidays.sort((a, b) => a.day - b.day).forEach(h => {
+      const dt = new Date(year, h.month - 1, h.day);
+      const isFri = dt.getDay() === 5;
+      entries.push(`
+        <div class="px-3 py-2 rounded-lg border border-slate-200 bg-white flex items-center justify-between gap-3 text-xs">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <span class="px-1.5 py-0.5 rounded text-[10px] font-bold border bg-rose-50 text-rose-700 border-rose-200 shrink-0">Feriado</span>
+            <span class="font-semibold text-slate-900 tabular-nums shrink-0">${String(h.day).padStart(2, '0')}/${String(h.month).padStart(2, '0')} (${WEEKDAY_NAMES_PT[dt.getDay()]})</span>
+            <span class="text-slate-700 truncate">${escapeHtml(h.name)}</span>
           </div>
-        `;
-      }).join('');
-    }
+          ${isFri ? '<span class="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold shrink-0">Cai na Sexta</span>' : ''}
+        </div>
+      `);
+    });
+
+    monthRecesses.forEach(r => {
+      entries.push(`
+        <div class="px-3 py-2 rounded-lg border border-amber-200 bg-amber-50/50 flex items-center justify-between gap-3 text-xs">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <span class="px-1.5 py-0.5 rounded text-[10px] font-bold border bg-amber-100 text-amber-800 border-amber-300 shrink-0">Recesso</span>
+            <span class="font-semibold text-slate-900 tabular-nums shrink-0">${formatDate(r.start)} até ${formatDate(r.end)}</span>
+            <span class="text-slate-700 truncate">${escapeHtml(r.label)}</span>
+          </div>
+          ${r.custom ? `
+            <button type="button" onclick="deleteCustomRecessPeriod('${escapeHtml(r.id)}')"
+              class="text-[11px] font-semibold text-rose-600 hover:text-rose-800 shrink-0">Remover</button>
+          ` : ''}
+        </div>
+      `);
+    });
+
+    listEl.innerHTML = entries.length
+      ? entries.join('')
+      : '<div class="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-500 text-center">Nenhum feriado ou recesso registrado neste mês.</div>';
   }
 }
 
@@ -8141,20 +8248,17 @@ function updateStockSummaryUI() {
   const s = state.stockSummary || {};
   const boxes = Number(s.total_boxes || 0);
   const pairs = Number(s.total_pairs || 0);
-  const varsCount = Number(s.total_variations || 0);
-  const zeros = Number(s.zero_stock_count || 0);
+  const activeCount = (state.stockItems || []).filter(i => Number(i.stock_boxes) > 0).length;
 
   const badge = document.getElementById('countStockBoxes');
   if (badge) badge.textContent = `${boxes} cx`;
 
   const elBoxes = document.getElementById('stockKpiBoxes');
   const elPairs = document.getElementById('stockKpiPairs');
-  const elVars = document.getElementById('stockKpiVariations');
-  const elZeros = document.getElementById('stockKpiZero');
+  const elActive = document.getElementById('stockKpiActiveItems');
   if (elBoxes) elBoxes.textContent = `${boxes} cx`;
   if (elPairs) elPairs.textContent = `${pairs}`;
-  if (elVars) elVars.textContent = `${varsCount}`;
-  if (elZeros) elZeros.textContent = `${zeros}`;
+  if (elActive) elActive.textContent = `${activeCount}`;
 
   const autoCheck = document.getElementById('toggleAutoDeductStock');
   if (autoCheck) {
@@ -8345,13 +8449,11 @@ function renderStockTable() {
   if (!tbody) return;
 
   const search = String(document.getElementById('stockSearchInput')?.value || '').trim().toLowerCase();
-  const balFilter = document.getElementById('stockBalanceFilter')?.value || 'all';
   const catFilter = state.stockCategoryFilter || 'todos';
 
-  const filtered = (state.stockItems || []).filter(item => {
+  const inStockOnly = (state.stockItems || []).filter(item => Number(item.stock_boxes) > 0);
+  const filtered = inStockOnly.filter(item => {
     if (catFilter !== 'todos' && item.category !== catFilter) return false;
-    if (balFilter === 'in_stock' && Number(item.stock_boxes) <= 0) return false;
-    if (balFilter === 'zero' && Number(item.stock_boxes) > 0) return false;
     if (search) {
       const hay = `${item.model_name} ${item.brand || ''} ${item.color || ''} ${item.barcode || ''}`.toLowerCase();
       if (!hay.includes(search)) return false;
@@ -8360,11 +8462,12 @@ function renderStockTable() {
   });
 
   if (!filtered.length) {
+    const emptyMsg = inStockOnly.length === 0
+      ? 'Nenhuma caixa em estoque no momento. Bipe uma etiqueta acima ou clique em <strong>Entrada / Saída Manual</strong> para lançar.'
+      : 'Nenhum produto em estoque corresponde ao filtro aplicado.';
     tbody.innerHTML = `
       <tr>
-        <td colspan="5" class="py-10 px-4 text-center text-xs text-slate-500">
-          Nenhum produto/variação encontrado com os filtros atuais. Cadastre modelos e variações de cor em <strong>Modelos e Fotos</strong> para gerar códigos automaticamente.
-        </td>
+        <td colspan="5" class="py-10 px-4 text-center text-xs text-slate-500">${emptyMsg}</td>
       </tr>
     `;
     return;
@@ -8374,9 +8477,6 @@ function renderStockTable() {
     const qty = Number(item.stock_boxes) || 0;
     const pairs = qty * (Number(item.pairs_per_grade) || 12);
     const cutLabel = item.cut_type === 'alta' ? 'Cano Alto' : 'Baixa';
-    const qtyBadgeClass = qty > 0
-      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-      : 'bg-rose-50 text-rose-700 border-rose-200';
     return `
       <tr class="hover:bg-slate-50/70 transition">
         <td class="py-3 px-4">
@@ -8399,7 +8499,7 @@ function renderStockTable() {
           ${Number(item.pairs_per_grade) || 12} pares/cx
         </td>
         <td class="py-3 px-3 text-center">
-          <span class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold border tabular-nums ${qtyBadgeClass}">
+          <span class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold border tabular-nums bg-emerald-50 text-emerald-700 border-emerald-200">
             ${qty} cx
           </span>
           <div class="text-[10px] text-slate-400 tabular-nums mt-0.5">${pairs} pares</div>
@@ -8425,6 +8525,170 @@ function renderStockTable() {
           </div>
         </td>
       </tr>
+    `;
+  }).join('');
+}
+
+// ========================================================
+// ENTRADA / SAÍDA MANUAL & GERADOR DISCRETO DE ETIQUETAS
+// ========================================================
+function openManualStockEntryModal() {
+  document.getElementById('manualStockModelSearch').value = '';
+  document.getElementById('manualStockType').value = 'entrada';
+  document.getElementById('manualStockQty').value = '1';
+  document.getElementById('manualStockNotes').value = '';
+  populateManualStockModelSelect();
+  openModal('modalManualStockEntry');
+}
+
+function populateManualStockModelSelect() {
+  const search = String(document.getElementById('manualStockModelSearch')?.value || '').trim().toLowerCase();
+  const sel = document.getElementById('manualStockModelSelect');
+  if (!sel) return;
+
+  const groupedModels = [];
+  const seen = new Set();
+  (state.stockItems || []).forEach(item => {
+    if (!seen.has(item.model_id)) {
+      seen.add(item.model_id);
+      groupedModels.push({ model_id: item.model_id, model_name: item.model_name, brand: item.brand || '' });
+    }
+  });
+  groupedModels.sort((a, b) => a.model_name.localeCompare(b.model_name));
+
+  const filtered = search
+    ? groupedModels.filter(m => `${m.model_name} ${m.brand}`.toLowerCase().includes(search))
+    : groupedModels;
+
+  if (!filtered.length) {
+    sel.innerHTML = '<option value="">Nenhum modelo encontrado</option>';
+    onManualStockModelChange();
+    return;
+  }
+
+  sel.innerHTML = filtered.map(m => `<option value="${m.model_id}">${escapeHtml(m.model_name)}</option>`).join('');
+  onManualStockModelChange();
+}
+
+function onManualStockModelChange() {
+  const modelId = Number(document.getElementById('manualStockModelSelect')?.value) || 0;
+  const varSel = document.getElementById('manualStockVariationSelect');
+  if (!varSel) return;
+
+  const vars = (state.stockItems || []).filter(i => Number(i.model_id) === modelId);
+  if (!vars.length) {
+    varSel.innerHTML = '<option value="">Nenhuma cor cadastrada neste modelo</option>';
+    return;
+  }
+
+  varSel.innerHTML = vars.map(v => {
+    const cut = v.cut_type === 'alta' ? 'Cano Alto' : 'Baixa';
+    return `<option value="${v.photo_id}">${escapeHtml(v.color)} (${cut}) · Estoque atual: ${v.stock_boxes} cx · ${escapeHtml(v.barcode)}</option>`;
+  }).join('');
+}
+
+async function handleManualStockEntrySubmit(e) {
+  e.preventDefault();
+  const form = e.currentTarget || e.target;
+  if (!validateFormFields(form)) return;
+
+  const photoId = Number(document.getElementById('manualStockVariationSelect')?.value);
+  const movementType = document.getElementById('manualStockType')?.value || 'entrada';
+  const qty = Number(document.getElementById('manualStockQty')?.value);
+  const notes = document.getElementById('manualStockNotes')?.value.trim() || 'Lançamento manual';
+
+  if (!photoId) {
+    showToast('Selecione um modelo e uma cor válidos.', 'error');
+    return;
+  }
+
+  await withFormSubmitLock(form, async () => {
+    try {
+      const res = await fetch('/api/stock/movements', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ photo_id: photoId, movement_type: movementType, quantity_boxes: qty, notes })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || 'Erro ao movimentar estoque.', 'error');
+        return;
+      }
+      showToast(`Estoque atualizado: ${data.model_name} (${data.color}) · ${data.stock_boxes} cx.`);
+      closeModal('modalManualStockEntry');
+      await loadStock();
+    } catch {
+      showToast('Erro de conexão.', 'error');
+    }
+  });
+}
+
+function openStockLabelGeneratorModal() {
+  const searchEl = document.getElementById('labelGenSearchInput');
+  const modelSel = document.getElementById('labelGenModelSelect');
+  if (searchEl) searchEl.value = '';
+  if (modelSel) {
+    const modelsMap = new Map();
+    (state.stockItems || []).forEach(i => {
+      if (!modelsMap.has(i.model_id)) modelsMap.set(i.model_id, i.model_name);
+    });
+    const opts = Array.from(modelsMap.entries())
+      .sort((a, b) => a[1].localeCompare(b[1]))
+      .map(([id, name]) => `<option value="${id}">${escapeHtml(name)}</option>`);
+    modelSel.innerHTML = `<option value="">-- Escolha um modelo --</option>${opts.join('')}`;
+  }
+  renderStockLabelGeneratorResults();
+  openModal('modalGenerateStockLabels');
+}
+
+function renderStockLabelGeneratorResults() {
+  const container = document.getElementById('labelGenResultsContainer');
+  if (!container) return;
+
+  const search = String(document.getElementById('labelGenSearchInput')?.value || '').trim().toLowerCase();
+  const modelId = Number(document.getElementById('labelGenModelSelect')?.value) || 0;
+
+  if (!search && !modelId) {
+    container.innerHTML = `
+      <div class="p-8 text-center text-xs text-slate-500">
+        Digite o nome/código do produto ou selecione um modelo acima para gerar os códigos e imprimir as etiquetas das caixas.
+      </div>
+    `;
+    return;
+  }
+
+  const matches = (state.stockItems || []).filter(item => {
+    if (modelId && Number(item.model_id) !== modelId) return false;
+    if (search) {
+      const hay = `${item.model_name} ${item.brand || ''} ${item.color || ''} ${item.barcode || ''}`.toLowerCase();
+      if (!hay.includes(search)) return false;
+    }
+    return true;
+  }).slice(0, 30);
+
+  if (!matches.length) {
+    container.innerHTML = '<div class="p-6 text-center text-xs text-slate-500">Nenhuma variação encontrada para esta busca.</div>';
+    return;
+  }
+
+  container.innerHTML = matches.map(item => {
+    const cut = item.cut_type === 'alta' ? 'Cano Alto' : 'Baixa';
+    return `
+      <div class="px-4 py-2.5 bg-white flex items-center justify-between gap-3">
+        <div class="flex items-center gap-3 min-w-0">
+          <img src="${escapeHtml(item.url || '/assets/sneaker-default.svg')}" alt="${escapeHtml(item.color)}"
+            class="w-10 h-10 rounded-lg object-cover border border-slate-200 bg-slate-50 shrink-0">
+          <div class="min-w-0">
+            <div class="text-xs font-bold text-slate-900 truncate">${escapeHtml(item.model_name)} · ${escapeHtml(item.color)}</div>
+            <div class="text-[11px] text-slate-500">${cut} · Código: <span class="font-mono-custom font-bold text-slate-800">${escapeHtml(item.barcode)}</span></div>
+          </div>
+        </div>
+        <button type="button" onclick="openBoxBarcodeLabelModal(${item.photo_id})"
+          class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 text-white hover:bg-slate-800 text-xs font-semibold shrink-0 transition">
+          ${ICONS.printer}
+          <span>Etiqueta Caixa</span>
+        </button>
+      </div>
     `;
   }).join('');
 }
